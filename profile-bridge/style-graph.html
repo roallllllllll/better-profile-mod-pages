@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Playstyle radar</title>
+<link rel="stylesheet" href="chartpage.css?v=1773766d69">
+</head>
+<body>
+<script src="sitekit.js?v=b725f63d96"></script>
+<script src="habits.js?v=e8d2134249"></script>
+<script src="chartpage.js?v=af7a67ef44"></script>
+<script>
+// The old profile page's playstyle radar; the six scores come from habits.js.
+// Job in the hash: acc, p, q (title prefix, job id), ax (the axis names, comma separated, clockwise from the top), w
+// (note under the radar when the scores are of all time). Title back: ready, empty (under 3 scores) or error.
+(function () {
+"use strict";
+
+var GREEN = "#3fbf7f", MINT = "#7ee2a8", GREY = "#c4c9d0";
+var AXES = [0, 1, 2, 3, 4, 5];
+var REACH = 1.12;   // the labels' distance from the middle, in radii
+
+function scored(value) { return value !== null; }
+
+// where the radar sits in a width x height panel: big names leave it 70% of the room
+function fit(width, height, names, note) {
+	var letters = names.reduce(function (most, name) { return Math.max(most, String(name || "").length); }, 0);
+	var beside = letters * 8.6 + 6;           // room a name needs next to the radar
+	var under = note ? 18 : 4;
+	var across = (width / 2 - beside - 6) / 0.97, upright = ((height - under) / 2 - 40) / REACH;
+	var radius = Math.max(34, 0.7 * Math.min(across, upright));
+	// (user 2026-12-13: the top name touched the panel's edge) below the middle, and its two lines stay inside
+	var centre = { x: width / 2, y: Math.max((height - under) / 2 + 16, REACH * radius + 42) };
+
+	// the point of axis n at `share` of the radius
+	function at(n, share) {
+		var angle = (n / 6) * 2 * Math.PI - Math.PI / 2;
+		return { x: centre.x + radius * share * Math.cos(angle), y: centre.y + radius * share * Math.sin(angle) };
+	}
+	function outline(shares) {
+		return shares.map(function (share, n) {
+			var point = at(n, share);
+			return BPMSite.twoDecimals(point.x) + "," + BPMSite.twoDecimals(point.y);
+		}).join(" ");
+	}
+	return { centre: centre, radius: radius, at: at, outline: outline };
+}
+
+// rings (the half one brighter) and spokes
+function web(radar) {
+	var round = BPMSite.twoDecimals, element = BPMGraph.element;
+	var rings = [1, 2, 3, 4].map(function (quarter) {
+		return element("polygon", { points: radar.outline(AXES.map(function () { return quarter / 4; })), fill: "none",
+			stroke: "#fff", "stroke-opacity": quarter === 2 ? 0.22 : 0.12 });
+	});
+	return rings.concat(AXES.map(function (n) {
+		var end = radar.at(n, 1);
+		return element("line", { x1: round(radar.centre.x), y1: round(radar.centre.y), x2: round(end.x), y2: round(end.y),
+			stroke: "#fff", "stroke-opacity": 0.12 });
+	}));
+}
+
+// the player's shape: an axis without a score sits in the middle and gets no dot
+function shape(radar, scores) {
+	if (scores.filter(scored).length < 3) return [];
+	var element = BPMGraph.element;
+	var area = element("polygon", { points: radar.outline(scores.map(function (value) { return (value || 0) / 100; })),
+		fill: GREEN, "fill-opacity": 0.28, stroke: GREEN, "stroke-width": 2.5, "stroke-linejoin": "round" });
+	var dots = [];
+	scores.forEach(function (value, n) {
+		if (!scored(value)) return;
+		var point = radar.at(n, value / 100);
+		dots.push(element("circle", { cx: BPMSite.twoDecimals(point.x), cy: BPMSite.twoDecimals(point.y), r: 3.5, fill: GREEN }));
+	});
+	return [area].concat(dots);
+}
+
+// name over score outside each corner; the best axis (within half a point) lit
+function labels(radar, scores, names) {
+	var round = BPMSite.twoDecimals, write = BPMGraph.write;
+	var best = Math.max.apply(null, scores.filter(scored));
+	return scores.reduce(function (parts, value, n) {
+		var point = radar.at(n, REACH), sideways = point.x - radar.centre.x, rise = point.y - radar.centre.y;
+		var anchor = "middle";
+		if (Math.abs(sideways) >= 4) anchor = sideways < 0 ? "end" : "start";
+		var shift = -5;
+		if (rise < -radar.radius / 2) shift = -24;
+		else if (rise > radar.radius / 2) shift = 15;
+		var y = point.y + shift, lit = scored(value) && best - value < 0.5;
+		parts.push(
+			write(round(point.x), round(y), 13, 800, lit ? MINT : "#fff", String(names[n] || "").toUpperCase(),
+				{ "text-anchor": anchor, "letter-spacing": 0.5 }),
+			write(round(point.x), round(y + 18), 16, 800, lit ? MINT : GREY, scored(value) ? Math.round(value) : "—",
+				{ "text-anchor": anchor }));
+		return parts;
+	}, []);
+}
+
+function picture(scores, names, note, width, height) {
+	var radar = fit(width, height, names, note);
+	var parts = web(radar).concat(shape(radar, scores), labels(radar, scores, names));
+	if (note) {
+		parts.push(BPMGraph.write(BPMSite.twoDecimals(radar.centre.x), height - 4, 12, 700, GREY, note, { "text-anchor": "middle" }));
+	}
+	return BPMGraph.sheet({ width: width, height: height }, parts);
+}
+
+BPMGraph.serve({
+	least: [240, 180],
+	assumed: [400, 260],
+	prepare: function (job, account) {
+		var names = String(job.get("ax") || "Damage,Farming,Tank,Support,Early impact,Pusher").split(",");
+		return BPMHabits.load(account, true).then(function (result) {
+			if (result.sc.filter(scored).length < 3) return {};
+			var note = result.all ? job.get("w") || "" : "";
+			return { paint: function (width, height) { return picture(result.sc, names, note, width, height); } };
+		});
+	}
+});
+})();
+</script>
+</body>
+</html>

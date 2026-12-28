@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Better Profile Mod: bridge</title>
+<!--
+Bridge page of Better Profile Mod for Deadlock, opened by the game in a hidden HTML panel (the game's HTML panels only open
+http(s) pages, so it is hosted on GitHub Pages):
+  link.html#job=<name>&p=<title prefix>&q=<request id>&...
+The page stays loaded between jobs: the game only changes the part after "#" and the next job starts at once. Data comes
+from deadlock-api; results go back to Panorama through document.title, one short message at a time:
+  <prefix>{"q": request id, "s": number of the title, "f": 1 on the last one, "a": deadlock-api reached, "d": message}
+  link-core.js   titles, jobs, storage helpers
+  link-saved.js  what is kept on this computer; settings
+  link-ranks.js  badges, party, leaderboard, profile
+  link-page.js     the parts of the profile page
+-->
+<script src="sitekit.js?v=b725f63d96"></script>
+<script src="habits.js?v=e8d2134249"></script>
+<script src="matchdata.js?v=f74e7a476a"></script>
+<script src="link-core.js?v=0f8ab24cb3"></script>
+<script src="link-saved.js?v=3d6f442f49"></script>
+<script src="link-ranks.js?v=03b432512b"></script>
+<script src="link-page.js?v=53afd2810c"></script>
+<script>
+window.addEventListener("hashchange", start);
+start();
+</script>

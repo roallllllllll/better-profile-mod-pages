@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Heroes and teammates chart</title>
+<link rel="stylesheet" href="chartpage.css?v=1773766d69">
+</head>
+<body>
+<script src="sitekit.js?v=b725f63d96"></script>
+<script src="chartpage.js?v=af7a67ef44"></script>
+<script>
+// The old profile page's two lists: the 5 most played heroes (games, win rate, KDA) and the 5 people played with most
+// in a party (games and win rate together).
+// Job in the hash: acc, p, q (title prefix, job id), lang (game language, for hero names), h, m, g (the words
+// "Heroes", "Teammates", "Games" in it). Title back: ready, empty (neither list has a row) or error.
+(function () {
+"use strict";
+
+var PLACES = 5;
+var HOUR = 3600 * 1000;
+var MET_OFTEN = 5;   // without party data: only people on the same team this often
+var IVORY = "#ffefd7", GREY = "#c4c9d0";
+
+// ----- what deadlock-api says -----
+
+function busiest(entries) {
+	var played = (entries || []).filter(function (entry) { return entry.matches_played > 0; });
+	played.sort(function (one, other) { return other.matches_played - one.matches_played; });
+	return played.slice(0, PLACES);
+}
+
+// a then() step: saves the value under key as {field: value} and passes it on
+function keeping(key, field) {
+	return function (value) {
+		var saved = {};
+		saved[field] = value;
+		BPMSite.rememberEntry(key, saved);
+		return value;
+	};
+}
+
+function portrait(images) {
+	return ["icon_image_small_webp", "icon_image_small"].map(function (kind) { return images && images[kind]; }).find(Boolean) || "";
+}
+
+function bookOf(answer) {
+	return Object.fromEntries((answer || []).map(function (hero) {
+		return [hero.id, [hero.name || "", portrait(hero.images)]];
+	}));
+}
+
+// {hero id: [name, small picture]} in a language, else in English, else nothing
+function heroBook(language) {
+	var key = "bpm_heroes_" + language;
+	var saved = BPMSite.recallEntry(key, 7 * 24 * HOUR);
+	if (saved) return Promise.resolve(saved.m);
+	var query = "?language=" + encodeURIComponent(language) + "&only_active=true";
+	return BPMSite.askData("/v1/assets/heroes" + query).then(bookOf).then(keeping(key, "m"), function () {
+		return language === "english" ? {} : heroBook("english");
+	});
+}
+
+// rows [hero id, games, wins, kills, deaths, assists]
+function heroRows(account) {
+	var path = "/v1/players/hero-stats?account_ids=" + account + "&game_mode=normal";
+	return BPMSite.askData(path).then(function (answer) {
+		return busiest(answer).map(function (hero) {
+			var sums = ["wins", "kills", "deaths", "assists"].map(function (field) { return hero[field] || 0; });
+			return [hero.hero_id, hero.matches_played].concat(sums);
+		});
+	});
+}
+
+// deadlock-api has no party flag for some accounts (its party list is then empty): everyone often on the same team
+// stands in, as matchdata.js does
+function mateStats(account) {
+	var base = "/v1/players/" + account + "/mate-stats?";
+	return BPMSite.askData(base + "same_party=true&min_matches_played=2").then(function (party) {
+		if (party && party.length) return party;
+		return BPMSite.askData(base + "min_matches_played=" + MET_OFTEN);
+	});
+}
+
+// rows [account, games, wins, Steam name or "", avatar url or ""]; no list when its stats can't be had
+function mateRows(account) {
+	return mateStats(account).then(function (answer) {
+		var chosen = busiest((answer || []).filter(function (entry) { return entry.mate_id; }));
+		if (!chosen.length) return [];
+		var ids = chosen.map(function (entry) { return entry.mate_id; });
+		return BPMSite.askData("/v1/players/steam?account_ids=" + ids.join(",")).catch(function () { return []; }).then(function (steam) {
+			var profiles = new Map((steam || []).map(function (profile) { return [profile.account_id, profile]; }));
+			return chosen.map(function (met) {
+				var found = profiles.get(met.mate_id);
+				var face = found ? [found.personaname || "", found.avatar || ""] : ["", ""];
+				return [met.mate_id, met.matches_played, met.wins || 0].concat(face);
+			});
+		});
+	}).catch(function () { return []; });
+}
+
+// { heroes, mates }, saved for half an hour
+function lists(account) {
+	var key = "bpm_hp2_" + account;
+	var saved = BPMSite.recallEntry(key, HOUR / 2);
+	if (saved) return Promise.resolve(saved.d);
+	return Promise.all([heroRows(account), mateRows(account)]).then(function (both) {
+		return { heroes: both[0], mates: both[1] };
+	}).then(keeping(key, "d"));
+}
+
+// (2.00 task 6.26) Steam's name, else the one the mod's other pages kept (matchdata.js, "bpm_pv_names"), else "Unknown".
+// Answers saved by the earlier page hold the account number where Steam gave no name.
+function nameFor(account, given) {
+	if (given && given !== String(account)) return given;
+	var kept = BPMSite.recallEntry("bpm_pv_names", 365 * 24 * HOUR);
+	var pair = kept && kept.m && kept.m[account];
+	return pair ? pair[0] : "Unknown";
+}
+
+// ----- the drawing -----
+
+var TOP = 18;                  // height of the column titles
+var FROM_RIGHT = { games: 150, rate: 92, bar: 84, note: 4 };
+var BAR = 40;
+
+// cut to about `width` pixels of 13px text
+function clip(words, width) {
+	var room = Math.max(4, (width / 7.2) | 0);
+	var whole = words ? String(words) : "";
+	if (whole.length > room) whole = whole.substr(0, room - 1).concat("…");
+	return whole;
+}
+
+function shade(share) {
+	if (share >= 0.55) return "#6ee8a8";
+	return share <= 0.45 ? "#ff8a8a" : IVORY;
+}
+
+var END = { "text-anchor": "end" };
+
+function heading(column, title, gamesWord) {
+	var round = BPMSite.twoDecimals, write = BPMGraph.write;
+	return [
+		write(column.x, 12, 12, 800, GREY, String(title).toUpperCase(), { "letter-spacing": 1.5 }),
+		write(round(column.right - FROM_RIGHT.games), 12, 11, 700, GREY, String(gamesWord).toUpperCase(), END),
+		write(round(column.right - FROM_RIGHT.rate), 12, 11, 700, GREY, "WR", END)
+	];
+}
+
+// row: { picture, name, games, wins, note }
+function entry(column, n, row) {
+	var round = BPMSite.twoDecimals, element = BPMGraph.element, write = BPMGraph.write;
+	var top = TOP + n * column.pitch, middle = top + column.pitch / 2, baseline = round(middle + 4.5);
+	var share = row.games ? row.wins / row.games : 0, tint = shade(share), picture = column.picture;
+	var barLeft = round(column.right - FROM_RIGHT.bar), barTop = round(middle - 2);
+
+	function bar(width, fill, more) {
+		return element("rect", Object.assign({ x: barLeft, y: barTop, width: width, height: 4, rx: 2, fill: fill }, more));
+	}
+
+	var parts = [];
+	if (n % 2 === 0) {
+		parts.push(element("rect", { x: column.x, y: round(top), width: round(column.width), height: round(column.pitch),
+			fill: "#fff", "fill-opacity": 0.04, rx: 3 }));
+	}
+	if (row.picture) {
+		parts.push(element("image", { href: BPMSite.escapeText(row.picture), x: column.x + 4, y: round(middle - picture / 2),
+			width: round(picture), height: round(picture), preserveAspectRatio: "xMidYMid slice" }));
+	}
+	parts.push(
+		write(round(column.x + picture + 10), baseline, 13, 700, IVORY, clip(row.name, column.width - picture - 210)),
+		write(round(column.right - FROM_RIGHT.games), baseline, 13, 700, IVORY, row.games, END),
+		write(round(column.right - FROM_RIGHT.rate), baseline, 13, 800, tint, Math.round(share * 100) + "%", END),
+		bar(BAR, "#fff", { "fill-opacity": 0.12 }),
+		bar(round(BAR * Math.min(1, share)), tint)
+	);
+	if (row.note) parts.push(write(round(column.right - FROM_RIGHT.note), round(middle + 4), 11, 700, GREY, row.note, END));
+	return parts;
+}
+
+function heroCard(book) {
+	return function (row) {
+		var id = row[0], kills = row[3], deaths = row[4], assists = row[5];
+		var known = book[id] || ["#" + id, ""];
+		var ratio = (kills + assists) / (deaths > 1 ? deaths : 1);
+		return { name: known[0], picture: known[1], games: row[1], wins: row[2], note: "KDA " + ratio.toFixed(1) };
+	};
+}
+
+function mateCard(row) {
+	return { name: nameFor(row[0], row[3]), picture: row[4], games: row[1], wins: row[2] };
+}
+
+function picture(data, book, job, width, height) {
+	var gamesWord = job.get("g") || "Games";
+	var half = (width - 30) / 2, pitch = Math.min(26, (height - TOP - 4) / PLACES);
+	function column(x, title, cards) {
+		var place = { x: x, width: half, right: x + half, pitch: pitch, picture: Math.min(22, pitch - 3) };
+		return cards.reduce(function (parts, card, n) {
+			return parts.concat(entry(place, n, card));
+		}, heading(place, title, gamesWord));
+	}
+	var right = 24 + half;
+	var parts = column(6, job.get("h") || "Heroes", data.heroes.map(heroCard(book)))
+		.concat(column(right, job.get("m") || "Teammates", data.mates.map(mateCard)));
+	if (!data.mates.length) {
+		parts.push(BPMGraph.write(BPMSite.twoDecimals(right + 6), BPMSite.twoDecimals(TOP + pitch / 2 + 4), 13, 700, GREY, "—"));
+	}
+	return BPMGraph.sheet({ width: width, height: height }, parts);
+}
+
+BPMGraph.serve({
+	least: [320, 90],
+	assumed: [900, 134],
+	prepare: function (job, account) {
+		return Promise.all([lists(account), heroBook(job.get("lang") || "english")]).then(function (loaded) {
+			var data = loaded[0], book = loaded[1];
+			if (!data.heroes.length && !data.mates.length) return {};
+			return { paint: function (width, height) { return picture(data, book, job, width, height); } };
+		});
+	}
+});
+})();
+</script>
+</body>
+</html>

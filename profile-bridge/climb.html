@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rank history chart</title>
+<link rel="stylesheet" href="chartpage.css?v=1773766d69">
+</head>
+<body>
+<script src="sitekit.js?v=b725f63d96"></script>
+<script src="matchdata.js?v=f74e7a476a"></script>
+<script src="chartpage.js?v=af7a67ef44"></script>
+<script>
+// Rank chart: one ranked season, one point per match, the line following the rank points (not only the badges).
+// Job in the hash:
+//   acc     account id                        p, q  title prefix, job id
+//   n       the 12 tier names                 pl    "Points"            fin  "End of season"
+//   s       season to show (0: the newest the player has ranked matches in)
+//   wide=1  Showcase: drawn in 1658 x 290 (the mod's hover columns), line to the right edge, no "rank now" block
+//   col     line colour (hex)                 ta / tt  theme Accent / Text (hex; Showcase): grid, bands and axis in
+//                                             Accent, numerals, dates and words in Text; without: the game's look
+//   own     the mod's own newest ranked matches: t.badge.points.delta[.match id]_... (addOwn)
+//   lt, np  last match time / match count of the mod's hover rows: the line stops where they do
+//   nd=1    no dots (the mod draws its own)      df    date style (sitekit.js)
+// Title back: ready {ss: seasons with matches, s: shown, n: points, pa: "pts/need" per point (newest 200)},
+// empty {ss, s} or error.
+// Rows everywhere here: [unix time, badge, points the match gave, match id].
+
+function thisSeason() { return BPMSite.seasonOfTime(Date.now() / 1000).n; }
+
+function byTime(rows) { return rows.sort(function (one, other) { return one[0] - other[0]; }); }
+
+// The mod's count of the newest ranked matches, this season's: deadlock-api has them minutes or hours later. A match
+// both have (same id, else starts within 10 min) takes the mod's badge and points (deadlock-api can miss a protected
+// loss's points), the others are added. When the newest of them ends the line, so do its points (scaled to the
+// season's subrank size).
+function addOwn(data, own) {
+	var season = thisSeason();
+	var counted = String(own || "").split("_").map(function (text) {
+		return text.split(".").map(Number);
+	}).filter(function (f) {
+		if (f.length < 4 || f.length > 5 || !f.every(isFinite) || !(f[0] > 0 && f[1] > 0)) return false;
+		return BPMSite.seasonOfTime(f[0]).n === season;
+	}).map(function (f) {
+		return { time: f[0], badge: f[1], points: f[2], delta: f[3], id: f[4] || 0 };
+	});
+	if (!data || !counted.length) return data;
+
+	function sameMatch(row, mine) {
+		if (mine.id && row[3]) return row[3] === mine.id;
+		return Math.abs(row[0] - mine.time) <= 600;
+	}
+	var rows = (data.points || []).slice();
+	counted.forEach(function (mine) {
+		var at = rows.findIndex(function (row) { return sameMatch(row, mine); });
+		if (at < 0) rows.push([mine.time, mine.badge, mine.delta, mine.id]);
+		else rows[at] = [rows[at][0], mine.badge, mine.delta, rows[at][3] || mine.id];
+	});
+	byTime(rows);
+
+	var newest = counted[counted.length - 1], end = rows[rows.length - 1];
+	if (end[1] !== newest.badge || !sameMatch(end, newest)) return { points: rows, last: data.last, now: data.now };
+	var span = BPMSite.range(newest.badge, BPMSite.seasonOfTime(newest.time)), closing = null;
+	if (span) {
+		var scale = newest.badge % 10 === 6 ? 1500 : 1000;
+		closing = [newest.badge, span.start + Math.round(newest.points * span.need / scale)];
+	}
+	return { points: rows, last: closing, now: null };
+}
+
+(function () {
+"use strict";
+
+// ----- where the matches come from -----
+// { points: rows, oldest first, last: [badge, points] | null (ends the line), now: the same (shown beside it) }
+
+// one row per match id, from the entries convert() takes
+function collect(list, convert) {
+	var byMatch = new Map();
+	list.forEach(function (item) {
+		var row = convert(item);
+		if (row && !byMatch.has(item.match_id)) byMatch.set(item.match_id, row);
+	});
+	return byTime(Array.from(byMatch.values()));
+}
+
+function rankedRow(match) {
+	if (match.match_mode != 4 || !match.start_time || !(match.ranked_display_badge > 0)) return null;
+	var delta = typeof match.ranked_delta === "number" ? match.ranked_delta : 0;
+	return [match.start_time, match.ranked_display_badge, delta, match.match_id || 0];
+}
+
+function mmrRow(item) {
+	return item.start_time && item.rank > 0 ? [item.start_time, item.rank, 0, item.match_id || 0] : null;
+}
+
+// Nothing kept: /mmr-history (small, without gains: the line runs mid-subrank), else /match-history; and the rank now
+function download(account) {
+	var player = "/v1/players/" + account;
+	var current = BPMSite.askData(player + "/rank").then(function (answer) {
+		if (!answer || typeof answer.badge !== "number") return null;
+		var match = answer.last_match;
+		return [answer.badge, match ? match.player_rank_final_flat_progress : null];
+	}).catch(function () { return null; });
+
+	function fromMatches() {
+		return BPMSite.askData(player + "/match-history").then(function (list) {
+			return { rows: collect(list, rankedRow), gains: true };
+		});
+	}
+	var line = BPMSite.askData(player + "/mmr-history").then(function (list) {
+		var rows = collect(list, mmrRow);
+		return rows.length ? { rows: rows, gains: false } : fromMatches();
+	}, fromMatches);
+
+	return Promise.all([line, current]).then(function (both) {
+		return { points: both[0].rows, last: both[0].gains ? both[1] : null, now: both[1] };
+	});
+}
+
+// the history the bridge keeps, game-only matches included: the same rows as the mod's hover
+function keptRows(account) {
+	if (typeof BPMRecord === "undefined" || !BPMRecord.readStored) return Promise.resolve([]);
+	return BPMRecord.readStored(account).then(function (kept) {
+		if (!kept || !kept.d || !kept.d.length) return [];
+		return BPMRecord.rankPoints(account, BPMRecord.mergeOwnMatches(account, kept.d)).pts;
+	}, function () { return []; });
+}
+
+function matches(account) {
+	var player = BPMSite.recallEntry("bpm_player_" + account), badge = player && player.g;
+	return keptRows(account).then(function (rows) {
+		if (rows.length) return { points: rows, last: badge };
+		var saved = BPMSite.recallEntry("bpm_rh_" + account);
+		return saved ? { points: saved.p, last: badge } : download(account);
+	});
+}
+
+// ----- the season's line -----
+
+// job -> { extra } when there is no line, else { series: BPMSite.pointsLine rows, now, extra }
+function choose(job, data) {
+	var rows = data.points || [];
+	// no rank points anywhere: none are guessed, the line runs mid-subrank
+	var flat = !data.last && !rows.some(function (row) { return row[2]; });
+	var whole = BPMSite.pointsLine(rows, data.last, flat);
+	var seasons = Array.from(new Set(whole.map(function (point) { return point[3]; })));
+	var wanted = Number(job.get("s")) || 0;
+	if (!whole.length) return { extra: { ss: [], s: 0 } };
+	// a season asked for without matches stays empty
+	if (wanted && !seasons.includes(wanted)) return { extra: { ss: seasons, s: wanted } };
+
+	var shown = wanted || seasons[seasons.length - 1];
+	var series = whole.filter(function (point) { return point[3] === shown; });
+	// end where the mod's hover rows end (a match kept since then shows next time)
+	var until = Number(job.get("lt")) || 0, most = Number(job.get("np")) || 0;
+	var older = series.filter(function (point) { return point[0] <= until; });
+	if (until && older.length) series = older;
+	if (most && series.length > most) series = series.slice(-most);
+
+	// the rank now belongs to the running season's line only
+	var running = shown === thisSeason() && shown === whole[whole.length - 1][3];
+	var now = running ? data.now || data.last : null;
+	var badge = series[series.length - 1][2];
+	if (now && now[0] !== badge) now = [badge, null];
+
+	var held = series.slice(-200).map(function (point) { return point[4] ? point[4].join("/") : ""; });
+	return { series: series, now: now, extra: { ss: seasons, s: shown, n: series.length, pa: held } };
+}
+
+// ----- the look -----
+
+var SHOWCASE = { width: 1658, height: 290, left: 170, right: 8 };
+
+function colour(value) { return /^[0-9a-fA-F]{6}$/.test(value || "") ? "#" + value : ""; }
+
+// dark theme colours vanish on the screen-blended panel: lifted towards white
+function visible(hex) {
+	var channels = [1, 3, 5].map(function (at) { return parseInt(hex.substr(at, 2), 16); });
+	return Math.max.apply(null, channels) < 128 ? BPMSite.lightened(hex) : hex;
+}
+
+// the game's look, or the theme's when the job has ta / tt
+function lookOf(job) {
+	var accent = colour(job.get("ta")), text = colour(job.get("tt"));
+	var faint = accent ? [0.1, 0.4, 0.26, 0.6] : [0.06, 0.2, 0.13, 0.32];
+	return {
+		line: colour(job.get("col")) || "#3fbf7f",
+		grid: accent ? visible(accent) : "#ffffff",
+		text: text ? visible(text) : "#c4c9d0",
+		stripe: faint[0], tierLine: faint[1], subLine: faint[2], axis: faint[3],
+		names: String(job.get("n") || "Obscurus,Initiate,Seeker,Acolyte,Sentinel,Mystic,Ritualist,Emissary,Oracle,Phantom,Ascendant,Eternus").split(","),
+		points: job.get("pl") || "Points",
+		finished: job.get("fin") || "",
+		wide: job.get("wide") === "1",
+		dots: job.get("nd") !== "1"
+	};
+}
+
+// ----- the drawing -----
+
+// The plot's box and height scale: whole tiers around the line, 6 subranks each
+function plotArea(series, wide, panelWidth, panelHeight) {
+	var width = wide ? SHOWCASE.width : panelWidth, height = wide ? SHOWCASE.height : panelHeight;
+	var left = wide ? SHOWCASE.left : Math.round(width * 0.13);
+	var after = wide ? SHOWCASE.right : Math.round(width * 0.17);
+	var top = 10, tall = height - top - 22;
+	var values = series.map(function (point) { return point[1]; });
+	function tierOf(value) { return Math.floor(value / 6) + 1; }
+	var first = Math.max(1, tierOf(Math.min.apply(null, values)));
+	var last = Math.min(BPMSite.TOP_RANK, tierOf(Math.max.apply(null, values)));
+	var floor = (first - 1) * 6, subranks = last * 6 - floor;
+	return {
+		width: width, height: height, left: left, across: width - left - after, top: top, bottom: top + tall,
+		first: first, last: last, band: tall / (last - first + 1),
+		y: function (value) { return top + tall - (value - floor) / subranks * tall; }
+	};
+}
+
+function rule(area, look, y, opacity, dashed) {
+	var at = BPMSite.twoDecimals(y);
+	var line = { x1: area.left, x2: area.left + area.across, y1: at, y2: at, stroke: look.grid, "stroke-opacity": opacity };
+	if (dashed) line["stroke-dasharray"] = "3 5";
+	return BPMGraph.element("line", line);
+}
+
+function emblem(tier, x, y, size) {
+	var round = BPMSite.twoDecimals;
+	return BPMGraph.element("image", { href: "ranks/tier" + String(tier).padStart(2, "0") + ".webp", x: x, y: round(y),
+		width: round(size), height: round(size) });
+}
+
+function tierColour(tier) { return BPMSite.lightened(BPMSite.RANK_COLORS[tier]); }
+
+// one tier's band: every other one shaded, its emblem and name, dotted subrank lines and numerals where there is room
+function tierBand(area, look, tier) {
+	var round = BPMSite.twoDecimals, write = BPMGraph.write;
+	var top = area.y(tier * 6), middle = top + area.band / 2, step = area.band / 6;
+	var emblemSize = Math.min(26, area.band - 2);
+	var numbered = step >= 11 && (area.left >= 150 || step >= 24);
+	var parts = [];
+	if ((tier - area.first) % 2 === 0) {
+		parts.push(BPMGraph.element("rect", { x: area.left, y: round(top), width: area.across, height: round(area.band),
+			fill: look.grid, "fill-opacity": look.stripe }));
+	}
+	if (tier > area.first) parts.push(rule(area, look, top + area.band, look.tierLine));
+	if (emblemSize >= 10) parts.push(emblem(tier, 6, middle - emblemSize / 2, emblemSize));
+	if (area.band >= 13) {
+		parts.push(write(38, round(middle + 4.5), 12, 800, tierColour(tier), (look.names[tier] || "").toUpperCase(),
+			{ "letter-spacing": 1 }));
+	}
+	BPMSite.STEP_NUMERALS.slice(1).forEach(function (numeral, n) {
+		var value = (tier - 1) * 6 + n + 1;
+		if (n < 5) parts.push(rule(area, look, area.y(value), look.subLine, true));
+		if (numbered) {
+			parts.push(write(area.left - 8, round(area.y(value - 0.5) + 3.5), 10, 700, look.text, numeral,
+				{ "fill-opacity": 0.75, "text-anchor": "end" }));
+		}
+	});
+	return parts;
+}
+
+// at most 400 points of a long season, evenly spread, the newest always
+function thinned(series) {
+	var most = 400;
+	if (series.length <= most) return series;
+	var picked = Array.from({ length: most - 1 }, function (unused, n) {
+		return series[Math.floor(n * (series.length / most))];
+	});
+	return picked.concat([series[series.length - 1]]);
+}
+
+function fade(colour) {
+	var element = BPMGraph.element;
+	var stops = [0.35, 0].map(function (opacity, n) {
+		return element("stop", { offset: n, "stop-color": colour, "stop-opacity": opacity });
+	});
+	return element("defs", {}, element("linearGradient", { id: "fade", x1: 0, y1: 0, x2: 0, y2: 1 }, stops));
+}
+
+// the line with the fade under it, dots on a short season, a big dot at the newest match
+function trace(area, look, places) {
+	var round = BPMSite.twoDecimals, element = BPMGraph.element;
+	var xs = places.map(function (place) { return place.x; }), ys = places.map(function (place) { return place.y; });
+	var path = BPMSite.smoothPath(xs, ys);
+	var newest = places[places.length - 1], x = round(newest.x), y = round(newest.y);
+	var parts = [];
+	if (places.length > 1) {
+		var closed = [path, "L" + x + "," + area.bottom, "L" + round(places[0].x) + "," + area.bottom, "Z"];
+		parts.push(element("path", { d: closed.join(" "), fill: "url(#fade)" }));
+	}
+	parts.push(element("path", { d: path, fill: "none", stroke: look.line, "stroke-width": 3, "stroke-linejoin": "round",
+		"stroke-linecap": "round" }));
+	if (!look.dots) return parts;
+	if (places.length <= 40) {
+		places.slice(0, -1).forEach(function (place) {
+			parts.push(element("circle", { cx: round(place.x), cy: round(place.y), r: 2.5, fill: "#000", stroke: look.line,
+				"stroke-width": 1.5 }));
+		});
+	}
+	parts.push(
+		element("circle", { cx: x, cy: y, r: 9, fill: look.line, "fill-opacity": 0.2 }),
+		element("circle", { cx: x, cy: y, r: 5, fill: look.line }));
+	return parts;
+}
+
+// dates under the first and newest points, from 4 points on also at the thirds
+function dates(area, look, places) {
+	var end = places.length - 1;
+	var chosen = new Set([0, end]);
+	if (end >= 3) [1, 2].forEach(function (third) { chosen.add(Math.round(end * third / 3)); });
+	return Array.from(chosen, function (n) {
+		var anchor = "middle";
+		if (end > 0 && n === 0) anchor = "start";
+		else if (end > 0 && n === end) anchor = "end";
+		return BPMGraph.write(BPMSite.twoDecimals(places[n].x), area.height - 6, 12, 700, look.text,
+			BPMSite.date(places[n].time, "short"), { "text-anchor": anchor });
+	});
+}
+
+// right of the plot: the rank now, or how an earlier season ended
+function standing(area, look, series, now) {
+	var latest = series[series.length - 1];
+	var parts = BPMSite.badgeParts(now && now[0] > 0 ? now[0] : latest[2]);
+	if (!parts) return [];
+	var round = BPMSite.twoDecimals, write = BPMGraph.write, tier = parts[0];
+	var x = area.left + area.across + 14, middle = area.top + (area.bottom - area.top) / 2;
+	var drawn = [
+		emblem(tier, x, middle - 34, 34),
+		write(x + 40, round(middle - 11), 16, 800, tierColour(tier), (look.names[tier] || "") + " " + BPMSite.STEP_NUMERALS[parts[1]])
+	];
+	var progress = now ? BPMSite.stepProgressAt(now[0], now[1], latest[0]) : null;
+	var note = now ? "" : look.finished;
+	if (progress) note = look.points + " " + progress.pts + " / " + progress.need;
+	if (note) drawn.push(write(x, round(middle + 18), 13, 700, look.text, note));
+	return drawn;
+}
+
+function picture(line, look, panelWidth, panelHeight) {
+	var area = plotArea(line.series, look.wide, panelWidth, panelHeight);
+	var points = thinned(line.series), inset = 10;
+	var places = points.map(function (point, n) {
+		var x = points.length === 1 ? area.left + area.across / 2
+			: area.left + inset + n / (points.length - 1) * (area.across - 2 * inset);
+		return { x: x, y: area.y(point[1]), time: point[0] };
+	});
+	var parts = [fade(look.line)];
+	for (var tier = area.first; tier <= area.last; tier++) parts = parts.concat(tierBand(area, look, tier));
+	parts.push(rule(area, look, area.bottom, look.axis));
+	parts = parts.concat(trace(area, look, places), dates(area, look, places));
+	if (!look.wide) parts = parts.concat(standing(area, look, line.series, line.now));
+	// (Showcase: a fixed size stretched to the panel, so the points sit on the mod's hover columns)
+	var box = { width: panelWidth, height: panelHeight, viewBox: "0 0 " + area.width + " " + area.height,
+		preserveAspectRatio: "none" };
+	return BPMGraph.sheet(box, parts);
+}
+
+BPMGraph.serve({
+	least: [320, 90],
+	assumed: [1000, 170],
+	prepare: function (job, account) {
+		var look = lookOf(job);
+		return Promise.all([matches(account), BPMSite.fetchSeasons()]).then(function (loaded) {
+			var line = choose(job, addOwn(loaded[0], job.get("own")));
+			if (!line.series) return line;
+			return { extra: line.extra, paint: function (width, height) { return picture(line, look, width, height); } };
+		});
+	}
+});
+})();
+</script>
+</body>
+</html>
