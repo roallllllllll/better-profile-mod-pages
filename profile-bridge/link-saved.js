@@ -484,7 +484,7 @@ jobs.cfg = function (job) {
 jobs.setcfg = function (job) {
 	var given = jsonParam(job, "c") || {};
 	var kept = {};
-	// (switches, and options: a short word)
+	// (on / off values; a choice is stored as one short word)
 	Object.keys(given).filter(function (name) { return /^[a-z]{1,16}$/.test(name); }).forEach(function (name) {
 		var value = given[name];
 		var word = typeof value === "string" && /^[a-z0-9]{1,12}$/.test(value);

@@ -81,7 +81,7 @@ var Outbox = (function () {
 
 // ===== one job =====
 
-// Its messages carry its own prefix and request number; once the next job starts, it stays silent.
+// It tags what it sends with its own prefix and request number, and says nothing more once a newer job runs.
 function Job(params) {
 	this.P = params;
 	this.prefix = params.get("p") || "";
@@ -129,7 +129,7 @@ Object.assign(Job.prototype, {
 	done: function () { this.send({ k: "end" }, 1); },
 	fail: function (error) { this.send({ k: "err", e: String(error) }, 1); },
 
-	// {key: value} as messages of kind, short enough for a page title; fin marks the last one
+	// sends a map as several messages of one kind, each small enough for a title; the final one has fin set
 	sendMap: function (kind, map, fin) {
 		var job = this;
 		var groups = pack(Object.keys(map), MAX_MESSAGE, entryCost(map));
@@ -139,7 +139,7 @@ Object.assign(Job.prototype, {
 		});
 	},
 
-	// a list as messages { k, i: index of the first item, d: items, ...extra }; fin marks the last one
+	// sends an array in pieces { k, i: position of its first element, d: the elements, ...extra }; fin is set on the final one
 	sendList: function (kind, list, fin, extra) {
 		var job = this, first = 0;
 		var groups = pack(list, MAX_MESSAGE - 120, function (item) { return JSON.stringify(item).length + 1; });
@@ -182,7 +182,8 @@ Object.assign(Job.prototype, {
 var ACK_MS = 50;   // a job with no answer by then says "started" (1.98 rebuild 10)
 var jobs = {};     // name -> what it does (link-saved.js, link-ranks.js, link-page.js)
 
-// The job is in the part after "#" (also on the first load); older script builds put it in the query string.
+// Read the job from the fragment after "#", which is there on the first load as well; script builds from before used the
+// query string.
 function start() {
 	var text = location.hash.slice(1) || location.search.slice(1);
 	var job = new Job(new URLSearchParams(text));
@@ -190,7 +191,7 @@ function start() {
 	current = job;
 	// an earlier job still running on saved answers (kfRun) must not lend that to this one (2.00 task 6.8)
 	if (savedState) keepFirst(null);
-	// messages still waiting from the previous job are of no use any more
+	// drop whatever the job before this one still had queued
 	Outbox.filter(function (entry) { return entry.job === job; });
 	// "ACK<prefix><req>" tells the mod the page has the job, so it waits past its 12 s "unreachable" check for a slow
 	// deadlock-api answer. Script builds that don't know it take only titles starting with the prefix. Not for an answer

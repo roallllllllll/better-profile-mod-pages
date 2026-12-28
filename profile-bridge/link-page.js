@@ -1,9 +1,9 @@
-// The job "pv": the mod's profile page as the game draws it (bpm_page.js), one part per job (matchdata.js has what each
-// carries). part=
-//   mh&hero=&mode=&res=&season=&day=&sort=&dir=&from=&n=&wait=   summary of the whole history, then the filtered rows
-//                                      from..from+n (sorted)
-//   b&ids=<match ids>                  final builds of those matches
-//   items&lang=&ids=<item ids>         the shop's cards of those items
+// Jobs named "pv" feed the mod's profile page (bpm_page.js draws it). A job asks for one part, described in
+// matchdata.js:
+//   mh&hero=&mode=&res=&season=&day=&sort=&dir=&from=&n=&wait=   totals of the full history, then one sorted slice of
+//                                      the filtered matches (n rows starting at from)
+//   b&ids=<match ids>                  items each of the matches ended with
+//   items&lang=&ids=<item ids>         shop card data for the items
 //   heroes&season=&mode= | mates&side=&season= | style | stats&hero= | rh&season= | ib&hero= | vr&tier= | rcx&hero= |
 //   tl&id=&st=&dur= | pm&id=&ids= | x16&kind= | mvp&id= | sbput&sb= | sbm&id= | hs[&put=]   (the last three:
 //   link-saved.js)
@@ -218,7 +218,7 @@ Object.assign(MatchList.prototype, {
 		var selected = BPMRecord.sortMatches(acc, BPMRecord.matchPage(usable, filter), filter);
 		var streaks = BPMRecord.winRuns(counted), saved = stored(acc);
 		if (/^(hdmg|odmg|heal)$/.test(filter.sort)) BPMRecord.fillStats(acc, selected);
-		// (the calendar's days: the matches of the same filters on any day)
+		// (calendar days count every day that has a match passing the other filters)
 		var anyDay = Object.assign({}, filter);
 		["day", "sort", "dir"].forEach(function (name) { delete anyDay[name]; });
 		var days = BPMRecord.gamesPerDay(filter.day ? BPMRecord.matchPage(usable, anyDay) : selected);
@@ -483,7 +483,7 @@ pvParts.mates = function (ask) {
 
 // ===== charts, records, comparisons =====
 
-// (the chart points' matches go as a list of their own: they can be many)
+// (matches behind the chart points are sent as a separate list, as there may be a lot)
 pvParts.rh = function (ask) {
 	BPMRecord.rankTimeline(ask.acc, numberParam(ask, "season")).then(function (chart) {
 		var matches = chart.hm || [];

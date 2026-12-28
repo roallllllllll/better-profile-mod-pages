@@ -1,15 +1,14 @@
-// Data of the mod's profile page, drawn by the game itself (bpm_page.js): the bridge page's "pv" job (link.html) asks
-// deadlock-api and answers in small pieces through its title. Everything here keeps what it loaded in this browser's
-// storage, so a profile opened again answers at once.
+// What the mod's profile page shows (the game draws it, bpm_page.js). Each "pv" job of link.html loads one part from
+// deadlock-api and returns it title by title. Loaded parts are saved in the browser, so reopening a profile is immediate.
 var BPMRecord = (function () {
 	"use strict";
 	var MIN = 60 * 1000, HOUR = 60 * MIN, DAYMS = 24 * HOUR;
 
-	// deadlock-api requests: one more try a moment later on a network / 5xx failure (a 429 / cooldown / other 4xx goes
-	// straight back). fresh: past the browser's own cache of the answer, which deadlock-api lets it keep 5 minutes.
-	// (1.76: each route has its own 429 hold, family "pv:<route>" (numbers and query left out): with one shared "pv"
-	// family a 429 on one route (1.75 test: mate-stats, ~23 min) refused every other deadlock-api ask of the profile too.
-	// The rejection names the route, so the game's log says which one)
+	// asking deadlock-api: a network or 5xx error gets a second try shortly after; 429, cooldown and other 4xx fail at once.
+	// With fresh set, the browser's cached copy is skipped (deadlock-api allows it to live for 5 minutes).
+	// (1.76: a 429 holds back only its own route, family "pv:<route>" without numbers and query. One common "pv" family let
+	// a single limited route (seen in the 1.75 test: mate-stats, ~23 min) block every other request of the profile. The
+	// error carries the route, and the game logs it)
 	function apiFamily(path) {
 		return "pv:" + String(path).split("?")[0].replace(/\/\d+(?=\/|$)/g, "/#");
 	}
@@ -29,13 +28,14 @@ var BPMRecord = (function () {
 	}
 
 	// ---------- match history ----------
-	// One match is a short array, a history is a list of them, newest first. M: where each value sits:
+	// ---------- match history ----------
+	// A history is an array of rows, newest at the front, and each row a flat array. The object M names the positions:
 	// match id, hero, start (unix s), length (s), match mode, game mode, win, kills, deaths, assists, souls, last hits,
-	// denies, rank points won or lost, badge, placement match, demotion protection used, left the match, only the game
-	// has it, low priority (deadlock-api's low_pri_pool, or the game's word for it: the mode stays 1, unranked), and
-	// ns (the game calls it Not Scored; only rows that went through mergeOwnMatches carry it).
-	// Below, m is such a row, and gameRow is a row as the game sent it (see natives below: match id, hero, start,
-	// length, mode, game mode, win, souls).
+	// denies, rank points gained or lost, badge, placement, demotion protection used, abandoned, known from the game alone,
+	// low priority (from deadlock-api's low_pri_pool or from the game; the match mode remains 1, unranked), and ns, the
+	// game's Not Scored (present only on rows that mergeOwnMatches handled).
+	// In the code m is a row of this kind. gameRow is what the game sends (natives, further down): match id, hero, start,
+	// length, mode, game mode, win, souls.
 	var MATCH_FIELDS = {};
 	"id hero t dur mode gmode win k d a nw lh dn delta badge cal prot left nat lp ns".split(" ").forEach(function (name, at) {
 		MATCH_FIELDS[name] = at;
@@ -176,7 +176,7 @@ var BPMRecord = (function () {
 		};
 	})();
 
-	// the players asked for last, also in memory: a profile wants its history once per part it shows
+	// recently requested histories stay in memory too, as each part of one profile reads the same one
 	var recent = new Map();
 	function remember(acc, entry) {
 		recent.delete(acc);
@@ -273,12 +273,12 @@ var BPMRecord = (function () {
 		});
 	}
 
-	// ---------- the game's own match history ----------
-	// Matches the game itself showed (the recent ones on its profile, its all-matches page: from Valve's servers), sent
-	// by the mod (pv job, param nat) as [match id (0: none), hero, start, length, mode, game mode, win (1 win, 0 loss,
-	// 2 not scored: 1.81), souls]. Kept per player in localStorage (the NAT_MAX newest of NAT_ACCS players), they fill
-	// in wherever deadlock-api lacks a match (not there yet, or never), so a player's own matches are all there
-	// whatever deadlock-api has: with what the game tells (no kills / deaths / assists, no rank points), marked M.nat.
+	// ---------- matches reported by the game ----------
+	// The mod reads matches off the game's own screens (profile recents and the all-matches page, which come from Valve)
+	// and passes them in with a pv job (nat): [match id (0 = unknown), hero, start, length, mode, game mode, win (1 won,
+	// 0 lost, 2 not scored since 1.81), souls]. localStorage keeps the newest NAT_MAX for each of NAT_ACCS players. A match
+	// deadlock-api doesn't have, now or ever, is filled in from these, which keeps a player's own list complete. Such a row
+	// has no K/D/A and no rank points, and M.nat marks it.
 	var NAT_PREFIX = "bpm_pv_nat_", NAT_MAX = 3000, NAT_ACCS = 40;
 	// two starts this close (s) on one hero are one match
 	var SAME_START = 120;
@@ -476,8 +476,8 @@ var BPMRecord = (function () {
 		wanted.forEach(function (gameRow) {
 			var id = gameRow[0], hero = gameRow[1], start = gameRow[2], length = gameRow[3];
 			if (id && held.has(id)) {
-				// (deadlock-api has it: the game's word that it was a low priority match is kept on its row; no row there for
-				// one added just before)
+				// (deadlock-api knows this match, so the game's low priority mark is stored on that row instead of on a row
+				// added a moment ago)
 				var row = held.get(id);
 				if (row && gameRow[4] === NAT_LOWPRI) row[MATCH_FIELDS.lp] = 1;
 				return;
@@ -491,14 +491,14 @@ var BPMRecord = (function () {
 	}
 
 	// ---------- which matches ----------
-	// normal games: unranked / ranked / placement (the game's own count)
+	// a normal match is unranked, ranked or placement, which is also what the game counts
 	function countedMatches(m) {
 		var mode = m[MATCH_FIELDS.mode];
 		return m[MATCH_FIELDS.gmode] === 1 && (mode === 1 || mode === 4 || mode === 8);
 	}
 
-	// What a row says its mode is: 4 ranked, 1 unranked, 2 lobby, 3 bots, 7 hero labs, 8 placement, 9 street brawl,
-	// 10 low priority (an unranked match in the low priority queue), 0 other.
+	// Each row gets a number for its mode. 4 and 8 are the ranked and placement queues, 1 unranked and 10 the same in low
+	// priority, 9 Street Brawl, 3 bot games, 2 custom lobbies, 7 hero labs; anything else is 0.
 	function modeCode(m) {
 		var mode = m[MATCH_FIELDS.mode];
 		// (1.82, user 2026-12-10: Street Brawl (Bots) / (Lobby) are bots / lobby, not Street Brawl: up to 1.81 game mode 4
@@ -534,7 +534,7 @@ var BPMRecord = (function () {
 		var when = new Date(1000 * time);
 		return 100 * (100 * when.getFullYear() + when.getMonth() + 1) + when.getDate();
 	}
-	// [[yyyymmdd, matches, wins], ...] of a list, for the calendar
+	// for the calendar: one [yyyymmdd, matches played, matches won] per day in the list
 	function gamesPerDay(list) {
 		var days = new Map();
 		list.forEach(function (m) {
@@ -650,7 +650,7 @@ var BPMRecord = (function () {
 		return place;
 	}
 
-	// ranked win streak up to and including each ranked match: { match id: streak }
+	// { match id: length of the ranked winning run that match belongs to, counted up to it }
 	function winRuns(list) {
 		var out = {}, run = 0;
 		for (var i = list.length - 1; i >= 0; i--) {
@@ -679,9 +679,9 @@ var BPMRecord = (function () {
 		return points > 0 && streakOf[m[MATCH_FIELDS.id]] >= 3 ? streakOf[m[MATCH_FIELDS.id]] : 0;
 	}
 
-	// A row as the game draws it: [match id, hero, start, duration, mode code, win, k, d, a, souls, rank gain (null:
-	// none), note (rankNote), left the match, from the game only (1: no kills / deaths / assists known), not scored
-	// (1.81: 1, the game's Not Scored, drawn gray)]
+	// The row sent to the game, in order: match id, hero, start, duration, mode code, win, kills, deaths, assists, souls,
+	// rank points (null without any), note (rankNote), abandoned, known from the game alone (1: K/D/A unknown) and, since
+	// 1.81, not scored (1: the game says so, the row is gray)
 	function matchLine(m, streakOf) {
 		var points = null, note = 0;
 		if (m[MATCH_FIELDS.mode] === 4) {
@@ -1071,10 +1071,10 @@ var BPMRecord = (function () {
 	}
 
 	// ---------- final builds ----------
-	// match id -> the last 24 item ids, bought order, sold ones left out; kept a week. The list has the hero's ability
-	// unlocks / upgrades in it too (one id per ability), which the mod leaves out (not shop items): a normal match ends
-	// with 12 shop items at most, Street Brawl with more (15 or so). The builds that cut at 12 (abilities in) were
-	// kept under "bpm_pv_builds"
+	// Items of a match: per match id the newest 24 ids in the order bought, without sold ones, saved for one week.
+	// deadlock-api's list also contains ability upgrades (each ability has an id), and these are dropped since the shop
+	// doesn't sell them. A usual match finishes with no more than 12 items, Street Brawl with about 15. Older builds cut the
+	// list at 12 with the abilities still in it, and saved it as "bpm_pv_builds".
 	var BUILDS_KEY = "bpm_pv_builds2", BUILD_MAX = 24;
 	// A match's [hero damage, objective damage, healing] come out of the same metadata answer as its items: the last
 	// stats snapshot of the player (kept a week as "account:match" -> [..]). They are asked for once per page, and not
@@ -1495,10 +1495,10 @@ var BPMRecord = (function () {
 	}
 
 	// ---------- item cards ----------
-	// What the shop tells of an item, for the mod's own card of it (bpm_page.js itemCard): deadlock-api's asset list of
-	// upgrades in the game's language (2 MB: kept compact in localStorage for ITEMS_MS), per item
-	// [name, tier, cost, slot, sections]; a section: [innate | passive | active, its text, [[label, value], ...],
-	// cooldown]
+	// Data behind the mod's item card (itemCard in bpm_page.js), taken from deadlock-api's upgrade assets in the game's
+	// language. The download is 2 MB, so only this reduced form stays in localStorage, for ITEMS_MS. One item is
+	// five fields: its name, tier, price, shop slot and its blocks. A block holds its kind (innate, passive or active), the
+	// description, the stat lines as label / value pairs and the cooldown.
 	var ITEMS_PREFIX = "bpm_pv_items_", ITEMS_MS = 2 * DAYMS, itemsMem = {};
 	var FILL_IN = /\{[^}]*\}/g;
 	// the asset texts are HTML with fill-ins: applied in this order, one after the other
@@ -1542,7 +1542,7 @@ var BPMRecord = (function () {
 		var sections = (item.tooltip_sections || []).map(function (section) {
 			return itemSection(props, section);
 		}).filter(Boolean);
-		// (no sections: the description alone)
+		// (without sections only the description is left)
 		var about = item.description;
 		var only = !sections.length && about && (about.desc || about.passive || about.active);
 		if (only) sections.push(["innate", itemText(only), [], ""]);
@@ -1565,7 +1565,7 @@ var BPMRecord = (function () {
 		var table = saved && saved.d ? Promise.resolve(saved.d) : fetchItemTable(lang);
 		return table.then(function (cards) { return (itemsMem[lang] = cards); });
 	}
-	// the cards of these items ({ id: card }); another language than English that fails: the English ones
+	// { id: card } for the asked items, falling back to English if the other language can't be loaded
 	function cardsOfItems(lang, ids) {
 		function cardsIn(language) {
 			return itemTable(language).then(function (table) {
@@ -1627,9 +1627,9 @@ var BPMRecord = (function () {
 		return load().then(keep, fallBack);
 	}
 
-	// One hero of deadlock-api's hero-stats as [hero, games, wins, k, d, a, souls a game, hero damage a game, seconds
-	// played, last played, accuracy, headshot rate, total hero damage, total objective damage, total souls, last hits,
-	// denies]
+	// A row of deadlock-api's hero-stats becomes this array: hero, games, wins, k, d, a, souls per game, hero damage per
+	// game, time played (s), time of the last game, accuracy, headshot rate, and the sums of hero damage, objective damage,
+	// souls, last hits and denies.
 	function heroStatRow(stat) {
 		var games = stat.matches_played, played = stat.time_played || 0, minutes = played / 60;
 		var measured = BPMSite.aimMeasured(stat);
@@ -1780,8 +1780,8 @@ var BPMRecord = (function () {
 		});
 	}
 
-	// all-time totals (or one hero's) for the stats tab: { t: [games, wins, k, d, a, objective dmg, hero dmg, souls,
-	// last hits, denies, seconds played], acc: [value, percentile], hs: [value, percentile], h: [[hero, games]] }
+	// What the Stats tab gets, for all heroes or one: t holds the sums (games, wins, k, d, a, objective damage, hero damage,
+	// souls, last hits, denies, seconds), acc and hs are [value, percentile] and h lists [hero, games].
 	// (1.65, user 2026-12-09: hero-stats lags the match history (fewer games), so with the history's (deadlock-api's rows
 	// only, list) normal games more than hero-stats', games / wins / K/D/A / souls / last hits / denies / seconds come
 	// from those games; damage stays hero-stats' (the history has none): hn = [its games, its seconds], so per match / per
@@ -1932,9 +1932,9 @@ var BPMRecord = (function () {
 
 	// ---------- teammates / opponents ----------
 
-	// Steam names (and friends) of players: asked STEAM_CHUNK at a time (each answer carries every one's friends: one
-	// for 60 players is ~0.5 MB, which a slow or cut line may never get whole), names kept (NAMES_KEY, NAMES_MAX, the
-	// newest) so a failed answer still has the ones known before
+	// Player names and friend lists from Steam, requested in groups of STEAM_CHUNK. Each reply holds the whole friend list of
+	// everyone in it (about 0.5 MB for 60 players), too much for a poor connection in one go. The newest NAMES_MAX names are
+	// saved under NAMES_KEY and used when a later request fails.
 	var STEAM_CHUNK = 15, NAMES_KEY = "bpm_pv_names", NAMES_MAX = 3000;
 	// account -> [name, when it was answered]
 	function keptNames() {
@@ -1994,13 +1994,14 @@ var BPMRecord = (function () {
 		kda.forEach(function (value, i) { tally.sums[i] += value || 0; });
 	}
 
-	// { r: [[account, name, games, wins, last played together, friend, badge (tier * 10 + subrank, 0 none, -1 unknown),
-	// badge from an earlier season, my kills, deaths, assists in those games, those games found in my history, my most
-	// played hero in them, the last 5 of them newest first ("W" / "L"), my win % in them minus my usual win % (points,
-	// null when unknown; side "with": my party games, as Duo Score; side "vs": all my games), Duo Score (side "with",
-	// DUO_MIN games or more; else null), how many of those games have kills / deaths / assists (not the game's own
-	// rows)]], s: [party games, party wins, solo games, solo wins, party k, d, a, solo k, d, a, party / solo games with k,
-	// d, a] (side "with") , b: [name, games, wins] best duo }
+	// Result of the Teammates tab.
+	// r, one entry per player: account, name, games, wins, last game together, is a friend, badge (tier * 10 + subrank;
+	// 0 none, -1 not known), badge is from a past season, my K, D, A in the shared games, how many of those games my history
+	// has, my top hero there, the latest 5 results with the newest first ("W" / "L"), my win rate there minus my normal one
+	// in points (null if unknown; "with" compares party games like Duo Score, "vs" compares all), Duo Score ("with" and at
+	// least DUO_MIN games, otherwise null) and the number of shared games that have K/D/A (game-only rows have none).
+	// s: games and wins in a party, games and wins solo, party K, D, A, solo K, D, A, and the party and solo games that have
+	// K/D/A ("with" side). b: the best duo as [name, games, wins].
 	// build 160 (user 2026-12-09): game-only matches (deadlock-api lacks them) whose scoreboard the mod read with the
 	// players' teams (sb: the bridge's kept scoreboards, p[acc][9] = team 1 / 2) count on the Teammates tab: for each
 	// listed mate on the profile's team (games, wins, K/D/A, duo score) and in "In a party" when one was there, else
@@ -2233,8 +2234,8 @@ var BPMRecord = (function () {
 		var key = matesKey(acc, side, season, sb);
 		var kf = kfState;
 		return cached(key, 15 * MIN, function () { return loadMates(acc, side, season, sb); }).then(function (data) {
-			// (names missing: the next look asks again rather than keep account numbers for a quarter of an hour; not on a
-			// saved-answer-first pass: it would make an old copy look 14 min old, and the second pass would keep it)
+			// (without names, the next visit should ask again instead of showing numbers for 15 minutes. A pass that answers from
+			// saved data doesn't store this: the stale copy would pass for 14 minutes old and the following pass would reuse it)
 			if (data && data.miss && !kf) BPMSite.put(key, JSON.stringify({ d: data, at: Date.now() - 14 * MIN }));
 			return data;
 		});
@@ -2889,10 +2890,10 @@ var BPMRecord = (function () {
 	}
 
 	// ---------- the native rank chart ----------
-	// one season's rank, match by match, for the profile's native chart: { t0, t1: the season's start and the next one's
-	// (build 146: the mod adds only its own matches in between), s: season shown, ss: seasons with ranked matches,
-	// p: [level after each match, oldest first] (level = (tier-1)*6 + subrank-1 + share of the subrank; at most RH_MAX of
-	// them, evenly picked, the last always kept), b: [first badge, last badge], st: seasonNumbers, hm: hoverRow of each }
+	// Data of the chart the game draws for one season: t0 and t1 are when it and the next season begin (build 146: only
+	// matches between them are added by the mod), s is this season, ss the seasons that have ranked matches, p the level
+	// after every match in time order, where level = (tier-1)*6 + subrank-1 + progress inside the subrank (thinned evenly to
+	// RH_MAX points, the newest never dropped), b the first and last badge, st seasonNumbers and hm a hoverRow per point.
 	var RH_MAX = 120;
 
 	// every step-th of the points, and the last one
@@ -2904,9 +2905,9 @@ var BPMRecord = (function () {
 		return out;
 	}
 
-	// the season's ranked numbers: [games, wins, kills, deaths, assists, rank points won in all, longest win streak,
-	// rank points of the best match, longest loss streak, the streak now (+wins / -losses in a row)]. rated: the season's
-	// ranked matches without the placements (build 147), oldest first
+	// season totals, in order: games, wins, kills, deaths, assists, net rank points, longest winning run, most points from
+	// one match, longest losing run, current run (positive for wins, negative for losses). rated: the ranked matches of the
+	// season, placements left out (build 147), in time order
 	function seasonNumbers(rated, fix) {
 		var games = 0, wins = 0, kills = 0, deaths = 0, assists = 0, total = 0, best = 0;
 		var streak = 0, longestWins = 0, longestLosses = 0;

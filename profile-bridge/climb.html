@@ -7,14 +7,14 @@
 </head>
 <body>
 <script src="sitekit.js?v=b725f63d96"></script>
-<script src="matchdata.js?v=f74e7a476a"></script>
+<script src="matchdata.js?v=709690cb9f"></script>
 <script src="chartpage.js?v=af7a67ef44"></script>
 <script>
-// Rank chart: one ranked season, one point per match, the line following the rank points (not only the badges).
+// Draws a ranked season as a line over its matches. Height follows rank points, so it moves within a badge too.
 // Job in the hash:
 //   acc     account id                        p, q  title prefix, job id
 //   n       the 12 tier names                 pl    "Points"            fin  "End of season"
-//   s       season to show (0: the newest the player has ranked matches in)
+//   s       which season; 0 picks the latest one this player played ranked
 //   wide=1  Showcase: drawn in 1658 x 290 (the mod's hover columns), line to the right edge, no "rank now" block
 //   col     line colour (hex)                 ta / tt  theme Accent / Text (hex; Showcase): grid, bands and axis in
 //                                             Accent, numerals, dates and words in Text; without: the game's look

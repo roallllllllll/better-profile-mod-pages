@@ -1,10 +1,10 @@
 // Ranks and players: the badges of player lists ("ranks", "allbadges"), the smurf mark's totals ("meta"), the party
 // marks ("party", kept for the post-game screen: "pkeep" / "pmarks") and one player's profile ("profile", with the leaderboard place).
 //
-// Ranked seasons (rank points scale, which season is on) come from sitekit.js. Badges go out as a code: a job with sz=1
-// (mod builds that know seasons) gets a badge whose player has no ranked match in the current season yet as badge + 1000
-// ("last season's"); with sz=2 also + 10000 * the ranked win streak (current season only). Older builds get the plain
-// badge.
+// sitekit.js knows the seasons (which one runs, how rank points scale). A badge is sent as one number. Jobs with sz=1
+// come from builds that understand seasons: 1000 is added for a player without a ranked match this season, meaning the
+// badge is from the previous one. With sz=2 the current season's ranked winning run is added too, times 10000. Builds
+// without sz receive the bare badge.
 
 var HOUR_MS = 3600 * 1000;
 // what is kept about a player lasts this long
@@ -14,8 +14,8 @@ var PARTY_KEEP_MS = 6 * HOUR_MS;
 function currentSeason() { return BPMSite.seasonOfTime(Date.now() / 1000); }
 
 // ===== one player's kept data =====
-// Every player loaded once stays in the browser storage (a few hundred bytes each), so it shows at once next time, also
-// after a game restart.
+// Loaded players are saved in the browser (some hundred bytes apiece) and appear immediately on the next request, a
+// restart of the game included.
 
 var STORE_PREFIX = "bpm_player_", BADGE_PREFIX = "bpm_badge_", HISTORY_PREFIX = "bpm_rh_", PARTY_PREFIX = "bpm_party2_";
 
@@ -35,9 +35,9 @@ function storeBadge(acc, badge, old, streak, since) {
 	Kept.save(BADGE_PREFIX + acc, [badge, Date.now(), old ? 1 : 0, streak || 0, since || 0]);
 }
 
-// A player's ranked history for the rank history chart (climb.html reads it from this same storage):
-// { at, p: [[start time, badge after the match, rank points the match gave], ...] } oldest first. It is the biggest thing
-// kept (about 20 bytes a match), so only the most recently seen HISTORY_MAX players keep one.
+// Ranked matches of a player, oldest to newest, read by climb.html from this storage to draw the chart:
+// { at, p: [[start time, badge after it, rank points from it], ...] }. At around 20 bytes per match this is the largest
+// saved item, so it is limited to the HISTORY_MAX players seen last.
 var HISTORY_MAX = 40;
 
 function storedHistory(acc) { return Kept.young(HISTORY_PREFIX + acc, PLAYER_KEEP_MS); }
@@ -57,7 +57,7 @@ function storeHistory(acc, points) {
 	Kept.save(HISTORY_PREFIX + acc, { at: Date.now(), p: points });
 }
 
-// now and then drop players, badges, histories and line-ups nobody looked at for a long time
+// occasionally clear out saved players, badges, histories and line-ups that haven't been used for long
 function prune() {
 	var kinds = [[STORE_PREFIX, stored], [BADGE_PREFIX, storedBadge], [HISTORY_PREFIX, storedHistory],
 		[PARTY_PREFIX, function (lineup) { return Kept.young(PARTY_PREFIX + lineup, PARTY_KEEP_MS); }]];
@@ -75,7 +75,7 @@ function pruneSometimes() {
 
 var OLD_SEASON = 1000, STREAK = 10000;
 
-// the ranked win streak after the latest ranked match: the streak it started with, + 1 for a win
+// ranked winning run including the newest ranked match: one more than before it if that match was won
 function winStreak(answer) {
 	var match = (answer && answer.last_match) || {};
 	var before = match.player_rank_initial_win_streak;
@@ -170,7 +170,7 @@ function reading(answer) {
 	};
 }
 
-// looks the badges of accs up on deadlock-api, keeps them and sends those that differ from sent; ends the job
+// fetches the badges of accs from deadlock-api, saves them, reports the ones that differ from sent and finishes the job
 function freshRanks(job, accs, sent) {
 	BPMSite.askData("/v1/players/rank?account_ids=" + accs.join(","), "rank").then(function (list) {
 		return rankFix(list);
@@ -186,7 +186,7 @@ function freshRanks(job, accs, sent) {
 	}).catch(function (error) { job.fail(error); });
 }
 
-// rank badges of several players: those this browser keeps go out first, then the ones that changed
+// badges for a group of players: saved ones are answered immediately, changes follow
 jobs.ranks = function (job) {
 	var accs = job.accounts(), known = {};
 	accs.forEach(function (acc) {
@@ -199,19 +199,19 @@ jobs.ranks = function (job) {
 	pruneSometimes();
 };
 
-// every badge this browser keeps, most recently seen first, as "account:badge:age in minutes" lists: a screen of the
-// game that just came up knows all of them at once. With since (a time), only the badges looked up from then on: a screen
-// catching up with what other screens looked up meanwhile. Accounts in accs are looked up fresh.
+// Everything saved, newest viewed first, sent as lists of "account:badge:minutes old", so a freshly started game screen
+// has all badges from the outset. A since time limits it to lookups made after it, which is how one screen picks up what
+// the others found. The accounts listed in accs are fetched again.
 jobs.allbadges = function (job) {
 	var now = Date.now(), since = Number(job.P.get("since")) || 0, accs = job.accounts();
-	// mod builds with settings (sz=2) get them along with the badges
+	// builds that have settings (sz=2) receive them together with the badges
 	if (Number(job.P.get("sz")) >= 2) job.sendSplit(cfgMessage(storedCfg()), CFG_MAPS, 0);
 	var badges = [];
 	Kept.suffixes(BADGE_PREFIX).forEach(function (acc) {
 		var entry = storedBadge(acc);
 		if (!entry || entry[1] < since) return;
 		var age = now - entry[1];
-		// (without a season flag it goes out as hours old: looked up again soon)
+		// (lacking a season flag it is reported as old, so it gets fetched again shortly)
 		badges.push({ acc: acc, code: keptCode(job, acc, entry), age: entry.length > 2 ? age : Math.max(age, 4 * HOUR_MS) });
 	});
 	badges.sort(function (a, b) { return a.age - b.age; });
@@ -228,7 +228,7 @@ jobs.allbadges = function (job) {
 	else if (!lists.length) job.done();
 };
 
-// games / wins of several players at once (one request), for the smurf mark in a match: account -> [games, wins]
+// one request for the games and wins of many players, used by the match's smurf mark: account -> [games, wins]
 jobs.meta = function (job) {
 	var accs = job.accounts();
 	if (!accs.length) return job.done();
@@ -246,9 +246,9 @@ jobs.meta = function (job) {
 };
 
 // ===== party =====
-// Players in one team of a match who are Steam friends (directly or through each other) most likely queued together
-// (deadlock-api's own "same party" rule), and so did players who were in a party together before. Groups of two or more,
-// as lists of accounts.
+// Party guess for one team: Steam friends, directly or via other friends, probably queued together (the same rule
+// deadlock-api applies), and likewise players who have partied before. Returns the groups of at least two, each a list
+// of accounts.
 
 // sides: { account: side }; profiles: deadlock-api's Steam profiles; pairs: [a, b] known to party
 function friendGroups(profiles, sides, pairs) {
@@ -424,7 +424,7 @@ jobs.pmarks = function (job) {
 
 var LB_PREFIX = "bpm_lb2_", REGION_PREFIX = "bpm_region2_";
 var LB_FIT = 750, LB_TOP = 10, LB_TOP_FIT = 1500;   // points are far apart at the top
-var boards = {};   // region|leaderboard id -> { until, entries } while the page stays loaded
+var boards = {};   // keyed by region|leaderboard id, holds { until, entries } until the page is reloaded
 
 // server names (also as "dpkt-<city>", European ones named by city or country) -> leaderboard region
 var REGIONS = {
@@ -560,7 +560,7 @@ function keepMetrics(all) {
 	return used;
 }
 
-// community distribution of the per-match stats of the last 30 days; kept for a few hours
+// how per-match stats of the last 30 days spread over all players, reused for some hours
 function metrics() {
 	var held = Kept.young(METRICS_KEY, 6 * HOUR_MS, "t");
 	if (held) return Promise.resolve(held.d);
@@ -570,7 +570,7 @@ function metrics() {
 
 var PERCENTILES = [1, 5, 10, 25, 50, 75, 90, 95, 99];
 
-// percentile of value inside the thresholds percentile1..percentile99 (linear between them)
+// where value falls among percentile1..percentile99, interpolating linearly between two of them
 function percentile(value, dist) {
 	if (!dist || typeof value !== "number") return null;
 	var edges = PERCENTILES.map(function (mark) { return dist["percentile" + mark]; });
@@ -613,7 +613,7 @@ function record(rows) {
 	return [rows.length, won.length];
 }
 
-// ranked matches with a badge, one per match, oldest first: [start time, badge, rank points it gave]
+// one [start time, badge, points gained] for each ranked match that has a badge, in time order
 function rankPoints(rows) {
 	var M = BPMRecord.MATCH_FIELDS, seen = new Set();
 	return rows.filter(function (row) {
@@ -625,7 +625,7 @@ function rankPoints(rows) {
 	}).sort(function (a, b) { return a[0] - b[0]; });
 }
 
-// [best badge, season number] of the newest season in points, or null
+// highest badge of the latest season with points, as [badge, season number]; null without one
 function peak(points) {
 	var newest = points[points.length - 1];
 	if (!newest) return null;
@@ -716,10 +716,10 @@ function pendingProgress(answer) {
 }
 
 // ===== profile: the job =====
-// One player's accuracy / headshot rate, total games / wins / last hits, rank progress and the ranked history (kept for
-// the rank history chart; the game is told how many matches it has). What this browser already knows goes out first.
-// deadlock-api's per-hero stats answer quickly; the full match history is exact but can take half a minute, so its totals
-// replace the quick ones once it arrives.
+// Fills one player's profile. Whatever is saved goes out at once. The job then gets the aim percentages, the lifetime
+// sums, where the rank stands and the ranked matches (kept here for the chart, the game is just given a count). Totals from
+// deadlock-api's per-hero stats arrive fast and are later replaced by the exact ones from the whole match history, which
+// may need half a minute.
 
 // saved entry field = message kind, in the order they are replayed
 var REPLAY = ["t", "u", "r", "st", "p", "g", "pk", "hs", "f"];
@@ -734,7 +734,7 @@ function Profile(job) {
 }
 
 Object.assign(Profile.prototype, {
-	// a message that repeats what already went out is skipped
+	// identical to the last message of this kind: not sent again
 	give: function (kind, data, extra) {
 		var message = Object.assign({ k: kind, d: data }, extra);
 		var text = JSON.stringify(message);
@@ -774,7 +774,7 @@ Object.assign(Profile.prototype, {
 		if (!saved.t && !saved.p && !saved.g) this.job.send({ k: "open" }, 0);
 	},
 
-	// badge and rank points after the latest ranked match
+	// where the latest ranked match left the badge and the rank points
 	loadRank: function () {
 		var profile = this;
 		return BPMSite.askData("/v1/players/" + this.acc + "/rank").then(function (answer) {
@@ -808,7 +808,7 @@ Object.assign(Profile.prototype, {
 			var games = heroGames(heroes);
 			if (!heroes.length) return heroes;
 			profile.publish("hs", games);
-			// (stored totals from the full history beat fresh quick ones)
+			// (totals saved from a whole history are better than newer quick ones)
 			if (!profile.whole && !saved.full) profile.publish("t", heroTotals(heroes), { full: 0 });
 			return heroes;
 		}).catch(function () { return []; });
@@ -824,8 +824,8 @@ Object.assign(Profile.prototype, {
 		});
 	},
 
-	// the history the mod's profile page keeps on disk too (one taken in the last 15 minutes counts as fresh, so a
-	// player met again soon costs no look-up, and their profile opens at once)
+	// the profile page saves this history to disk as well, and a copy younger than 15 minutes is good enough: meeting a
+	// player again shortly afterwards needs no request and their profile appears immediately
 	loadHistory: function () {
 		var profile = this;
 		return BPMRecord.matchLog(this.acc, true, PROFILE_HISTORY_FRESH_MS).then(function (history) {
@@ -835,7 +835,7 @@ Object.assign(Profile.prototype, {
 
 	takeHistory: function (rows) {
 		var M = BPMRecord.MATCH_FIELDS, played = rows.filter(function (row) { return BPMRecord.countedMatches(row); });
-		// the start of the first match deadlock-api knows of the player
+		// when the earliest match that deadlock-api has for this player began
 		var starts = rows.map(function (row) { return row[M.t]; }).filter(function (t) { return t > 0; });
 		if (starts.length) this.publish("f", starts.reduce(function (a, b) { return Math.min(a, b); }));
 		this.whole = true;
@@ -856,7 +856,7 @@ Object.assign(Profile.prototype, {
 		if (best) this.publish("pk", best);
 	},
 
-	// the leaderboard place, for the profile page only (lb=1): one leaderboard is ~0.5 MB
+	// leaderboard position, fetched only for the profile page (lb=1) because one board weighs about 0.5 MB
 	loadPlace: function () {
 		var profile = this;
 		if (this.job.P.get("lb") !== "1") return null;
@@ -868,7 +868,7 @@ Object.assign(Profile.prototype, {
 		this.replay();
 		var rank = this.loadRank();
 		pruneSometimes();
-		// (deadlock-api's season list, at most once a day; the built-in one covers the seasons known when this was made)
+		// (seasons as deadlock-api lists them, refreshed once a day at most; the list in the code has those that existed then)
 		BPMSite.fetchSeasons();
 		var heroes = this.loadHeroes();
 		var parts = [this.loadAim(heroes), this.loadHistory(), rank, this.loadPlace()];
