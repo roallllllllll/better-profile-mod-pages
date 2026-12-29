@@ -387,7 +387,7 @@ jobs.clearsaved = function (job) {
 
 var CFG_KEY = "bpm_cfg";
 // the maps that can make the settings outgrow a page title (2.00 task 6.2)
-var CFG_MAPS = ["vp", "pg", "hr"];
+var CFG_MAPS = ["vp", "pg", "hr", "vr"];
 
 function finite(value) { return typeof value === "number" && isFinite(value); }
 
@@ -432,6 +432,18 @@ var CFG_OBJECTS = {
 				var row = vanillaRow(value[acc]);
 				if (row) out[acc] = row;
 			});
+		return orNull(out);
+	},
+	// 199 rebuild 89: account -> [badge, unix s]: the rank a profile with the game's own numbers showed (bpm_page
+	// keepRank), for the lists. The newest 30
+	vr: function (value) {
+		var out = {};
+		Object.keys(value).filter(function (acc) {
+			var row = value[acc];
+			return /^\d{1,12}$/.test(acc) && Array.isArray(row) && row[0] > 0 && row[0] < 110 && row[1] > 0;
+		}).sort(function (a, b) { return value[b][1] - value[a][1]; }).slice(0, 30).forEach(function (acc) {
+			out[acc] = [Math.round(value[acc][0]), Math.floor(value[acc][1])];
+		});
 		return orNull(out);
 	},
 	// build 138: match id -> [points, unix s, kind: 0 taken, 1 the post-game screen's (wanted), 2 protected]
