@@ -702,13 +702,27 @@ var BPMRecord = (function () {
 		}, names.map(function () { return 0; }));
 	}
 
-	// the smurf mark: many games and a high rank, or few games won often
+	// (2.00 task 7.16) a fast climb: at Emissary before the 200th normal game, or at Phantom before the 400th
+	function fastClimb(list) {
+		var oldest = list.filter(countedMatches).sort(function (a, b) { return a[MATCH_FIELDS.t] - b[MATCH_FIELDS.t]; });
+		return oldest.slice(0, 399).some(function (m, i) {
+			var badge = m[MATCH_FIELDS.mode] === 4 ? m[MATCH_FIELDS.badge] || 0 : 0;
+			return badge >= 91 || (i < 199 && badge >= 71);
+		});
+	}
+
+	// the smurf mark, by the rule of smurfOf (bpm_core.js; design D18): under 600 games in all, and many games for a high
+	// rank, or under 400 games with 62%+ wins over 60 or more (all, ranked only or unranked only), or a fast climb
 	function smurf(list, rank) {
 		var normal = list.filter(countedMatches), games = normal.length;
-		if (games < 40) return false;
+		if (games >= 600) return false;
 		var tier = Math.floor(((rank && rank[0]) || 0) / 10);
-		if (games < 600 && addUp(normal, ["win"])[0] / games >= 0.62) return true;
-		return games >= 60 && ((tier >= 7 && games < 200) || (tier >= 9 && games < 400));
+		if (games >= 60 && ((tier >= 7 && games < 200) || (tier >= 9 && games < 400))) return true;
+		var often = games < 400 && [0, 4, 1].some(function (mode) {
+			var part = mode ? normal.filter(function (m) { return m[MATCH_FIELDS.mode] === mode; }) : normal;
+			return part.length >= 60 && addUp(part, ["win"])[0] / part.length >= 0.62;
+		});
+		return often || fastClimb(normal);
 	}
 
 	// The last 10: [wins, games, rank points] of the 10 newest matches of every mode, bots, Street Brawl and the game's
@@ -2152,7 +2166,7 @@ var BPMRecord = (function () {
 			if (Array.isArray(mine) && mine[9]) nsb++;
 		});
 		// (Teammates' API / Vanilla box: sb only with Vanilla; null = deadlock-api's matches alone)
-		return "bpm_pv_mt18_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
+		return "bpm_pv_mt19_" + acc + "_" + side + "_" + season + "_" + (sb ? "v" + nsb : "a");
 	}
 	// (1.98 rebuild 4) the ranks loadMates left unknown (data.rp: deadlock-api's /rank answers that need a match-history
 	// ask, link.html rankFix): resolves {account: [badge, earlier season]}, and puts them into data and its kept copy
@@ -2269,8 +2283,8 @@ var BPMRecord = (function () {
 			var all = mateFriends(acc, ids.map(function (x) { return [x]; }), profiles);
 			return ids.filter(function (x) { return all[x]; });
 		});
-		// (user 2026-12-23: also everyone on the Teammates "with" list: ever in the party; when deadlock-api flags no
-		// party for this player, the list's own estimate, sitekit.js partyLike)
+		// (user 2026-12-23: also everyone on the Teammates "with" list: ever in the party. That is deadlock-api's flagged
+		// mates and, for every player, the list's own estimate, sitekit.js likelyMates)
 		var party = cached("bpm_pv_pm1_" + acc, 30 * MIN, function () {
 			return api("/v1/players/" + acc + "/mate-stats?same_party=true&min_matches_played=1").then(function (list) {
 				var out = {};
@@ -2278,15 +2292,17 @@ var BPMRecord = (function () {
 				return out;
 			});
 		}).then(function (byMatch) {
-			var ever = [];
+			var ever = [], known = {};
 			Object.keys(byMatch).forEach(function (key) { ever = ever.concat(byMatch[key]); });
-			if (ever.length || !ids || !ids.length) return { now: byMatch[id] || [], ever: ever };
-			return cached("bpm_pv_pmp2_" + acc, 30 * MIN, function () {
+			ever.forEach(function (mate) { known[mate] = 1; });
+			if (!ids || !ids.length) return { now: byMatch[id] || [], ever: ever };
+			return cached("bpm_pv_pmp3_" + acc, 30 * MIN, function () {
 				return api("/v1/players/" + acc + "/mate-stats?min_matches_played=" + BPMSite.MATE_MIN).then(function (list) {
-					return (list || []).filter(function (row) { return BPMSite.partyLike(row.matches_played, row.matches); })
-						.map(function (row) { return row.mate_id; });
+					return BPMSite.likelyMates(list, known, function () {
+						return api("/v1/players/" + acc + "/enemy-stats?min_matches_played=1");
+					});
 				});
-			}).then(function (top) { return { now: byMatch[id] || [], ever: top }; });
+			}).then(function (likely) { return { now: byMatch[id] || [], ever: ever.concat(likely) }; });
 		});
 		return Promise.all([party, friends]).then(function (both) {
 			var ever = both[0].ever.map(String), out = both[0].now.slice(), have = out.map(String);
@@ -2412,8 +2428,8 @@ var BPMRecord = (function () {
 		rows.sort(function (a, b) { return b[1] - a[1]; });
 		return rows;
 	}
-	// What is kept for Teammates: r the rows shown; est 1 when they are a guess at the party; a / p the accounts and the
-	// match ids of every party mate on record, not only the listed ones (party / solo count them all)
+	// What is kept for Teammates: r the rows shown; est 1 when r also holds others, to be left out unless friends; a / p
+	// the accounts and the match ids of every party mate on record, not only the listed ones (party / solo count them all)
 	function partyRecord(party, shown, est) {
 		var games = new Set();
 		party.forEach(function (row) { row[3].forEach(function (id) { games.add(Number(id)); }); });
@@ -2424,60 +2440,54 @@ var BPMRecord = (function () {
 			est: est
 		};
 	}
-	// deadlock-api's party flag is missing for some accounts' matches (same_party=true answers [] for them, while the
-	// same query for a friend lists them): then the plain same-team list is used, and only the Steam friends of this
-	// player, or the rows sitekit.js partyLike counts, are kept as the people they play with (est). Missing = no party
-	// row for all time: a season that is empty for a player with party data had no party games
-	function estimatedParty(acc, range) {
-		// (the player's own friend list, to find friends below the 60 most played: not waited for long, the kept marks
-		// stand in)
-		var steam = steamProfiles([Number(acc)]);
-		var path = "/v1/players/" + acc + "/mate-stats?" + (range + "&min_matches_played=2").slice(1);
-		return api(path).then(function (answer) {
-			return withinGrace(steam).then(function (profiles) {
-				var friends = keptFriends(acc), rows = mateStatRows(answer, "with");
-				var own = profiles && profiles[acc];
-				((own && own.f) || []).forEach(function (id) { friends[id] = 1; });
-				var likely = new Set(rows.filter(function (row) {
-					return friends[row[0]] || BPMSite.partyLike(row[1], row[3]);
-				}));
-				// (shown: the 60 most played, plus every row that counts)
-				var shown = rows.filter(function (row, at) { return at < 60 || likely.has(row); });
-				return partyRecord(Array.from(likely), shown, 1);
+	// The party mates: deadlock-api's flagged ones (same_party only means Steam friends on one team), the other Steam
+	// friends on the plain same-team list and, for every player, those sitekit.js likelyMates counts (both with all their
+	// shared games). Missing flag = no same_party row for all time: then it isn't asked again for SP_EMPTY_MS (the empty
+	// ask cost 7-9 s every time; the page's kept flag "bpm_pv_spe2_<acc>", also written by link-ranks.js partyMates)
+	function partyList(acc, season, range) {
+		var base = "/v1/players/" + acc + "/mate-stats?";
+		// (1 game is asked for, so the boxes count every party game; the list starts at 2)
+		var flagged = BPMSite.recallEntry(SP_EMPTY + acc, SP_EMPTY_MS) ? Promise.resolve([])
+			: api(base + "same_party=true" + range + "&min_matches_played=1").then(function (answer) {
+				if (season === "all" && !(answer || []).length) BPMSite.rememberEntry(SP_EMPTY + acc, { d: 1 });
+				return mateStatRows(answer, "with");
 			});
-		});
-	}
-	// the party list from deadlock-api's own flag, the estimate when it has none
-	function flaggedParty(acc, season, range) {
-		function estimate() { return estimatedParty(acc, range); }
-		// (1.98 rebuild 4: an account without party data is asked the plain list at once for SP_EMPTY_MS (the empty ask
-		// cost 7-9 s every time); the page's kept flag "bpm_pv_spe2_<acc>" (also written by link-ranks.js partyMates))
-		if (BPMSite.recallEntry(SP_EMPTY + acc, SP_EMPTY_MS)) return estimate();
-		var base = "/v1/players/" + acc + "/mate-stats?same_party=true";
-		// (party mates: 1 game is asked for, so the boxes count every party game; the list starts at 2)
-		return api(base + range + "&min_matches_played=1").then(function (answer) {
-			var every = mateStatRows(answer, "with");
-			function listed() {
-				var shown = every.filter(function (row) { return row[1] >= 2; }).slice(0, 60);
-				return partyRecord(every, shown, 0);
-			}
-			function unflagged() {
-				BPMSite.rememberEntry(SP_EMPTY + acc, { d: 1 });
-				return estimate();
-			}
-			if (every.length) return listed();
-			if (season === "all") return unflagged();
-			return api(base + "&min_matches_played=1").then(function (ever) {
-				return (ever || []).length ? listed() : unflagged();
+		var plain = api(base + (range + "&min_matches_played=2").slice(1));
+		// (without flagged mates the player's own friend list is asked, to find friends below the 60 most played: not
+		// waited for long, the kept marks stand in)
+		var steam = flagged.then(function (rows) { return rows.length ? null : steamProfiles([Number(acc)]); },
+			function () { return null; });
+		return Promise.all([flagged, plain]).then(function (both) {
+			var party = new Map(both[0].map(function (row) { return [row[0], row]; })), known = {};
+			both[0].forEach(function (row) { known[row[0]] = 1; });
+			return withinGrace(steam).then(function (profiles) {
+				var friends = keptFriends(acc), own = profiles && profiles[acc];
+				((own && own.f) || []).forEach(function (id) { friends[id] = 1; });
+				Object.keys(friends).forEach(function (id) { known[id] = 1; });
+				return BPMSite.likelyMates(both[1], known, function () {
+					return api("/v1/players/" + acc + "/enemy-stats?" + (range + "&min_matches_played=1").slice(1));
+				}).then(function (likely) {
+					var rows = mateStatRows(both[1], "with"), add = new Set(likely);
+					rows.forEach(function (row) {
+						if (!party.has(row[0]) && (friends[row[0]] || add.has(row[0]))) party.set(row[0], row);
+					});
+					var every = Array.from(party.values()).sort(function (a, b) { return b[1] - a[1]; });
+					// (shown: the 60 party mates most played with, plus the 60 most played others, among which a friend
+					// Steam names later can be found; loadMates keeps the party mates)
+					var shown = every.filter(function (row) { return row[1] >= 2; }).slice(0, 60)
+						.concat(rows.slice(0, 60).filter(function (row) { return !party.has(row[0]); }))
+						.sort(function (a, b) { return b[1] - a[1]; });
+					return partyRecord(every, shown, 1);
+				});
 			});
 		});
 	}
 	// Kept under a key of its own, without the kept-scoreboard count (1.75): a newly saved scoreboard only redoes the
 	// merge in loadMates, and a failed ask (429 hold, network) falls back to the kept list.
 	function mateList(acc, side, season) {
-		return cached("bpm_pv_mtl2_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
+		return cached("bpm_pv_mtl3_" + acc + "_" + side + "_" + season, 15 * MIN, function () {
 			var range = rangeQuery(seasonRange(season));
-			if (side === "with") return flaggedParty(acc, season, range);
+			if (side === "with") return partyList(acc, season, range);
 			var path = "/v1/players/" + acc + "/enemy-stats?" + (range + "&min_matches_played=2").slice(1);
 			return api(path).then(function (answer) {
 				return { r: mateStatRows(answer, side).slice(0, 60), est: 0 };
@@ -2549,7 +2559,8 @@ var BPMRecord = (function () {
 			}).then(function (answers) {
 				var profiles = answers[0], badges = answers[1], namesLate = answers[2];
 				var friends = namesLate ? keptFriends(acc) : mateFriends(acc, list, profiles);
-				if (est) list = list.filter(function (row) { return friends[row[0]] || BPMSite.partyLike(row[1], row[3]); });
+				var mates = new Set(partyAccs);
+				if (est) list = list.filter(function (row) { return friends[row[0]] || mates.has(row[0]); });
 				// (build 160: each listed mate's games also get the game-only ones where they were on this player's team)
 				if (sbx.length) list = list.map(function (row) {
 					var add = sbx.filter(function (entry) {
@@ -2989,7 +3000,7 @@ var BPMRecord = (function () {
 	share([matchLog, readStored, keepHistory, keptFirst, storeOwnMatches, ownMatches, mergeOwnMatches, idNatives, pruneNatives,
 		clearNatives, withKda]);
 	// which matches, rows, summaries
-	share([countedMatches, matchPage, sortMatches, fillStats, winRuns, matchLine, totalsOf, gamesPerDay, best, habits, records]);
+	share([countedMatches, fastClimb, matchPage, sortMatches, fillStats, winRuns, matchLine, totalsOf, gamesPerDay, best, habits, records]);
 	// ranked
 	share([rankedFix, isPlace, deltaOf, rankPoints, heroPoints, rankTimeline]);
 	// matches' details

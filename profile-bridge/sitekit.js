@@ -508,6 +508,20 @@ var BPMSite = (function () {
 		return 0;
 	}
 
+	// (2.00 task 7.12) deadlock-api keeps the old subrank after a loss that dropped one. The match's own fields tell it:
+	// protection used with none to use. The real points are where the match started less what it lost
+	page.lostRank = function (answer) {
+		var match = answer && answer.last_match;
+		if (!match || !(answer.badge > 0) || !match.player_rank_consumed_demotion_protection ||
+			match.player_rank_initial_demotion_protection_games !== 0) return answer;
+		var from = match.player_rank_initial_flat_progress, change = match.player_rank_desired_progress_change;
+		if (typeof from !== "number" || !(change < 0)) return answer;
+		var points = from + change, badge = badgeFor(points, seasonOfTime(match.start_time));
+		if (!badge) return answer;
+		return Object.assign({}, answer, { badge: badge,
+			last_match: Object.assign({}, match, { player_rank_final_flat_progress: points }) });
+	};
+
 	// ===== the rank line =====
 	// games: [[unix time, badge, points the match gave], ...], oldest first
 
@@ -670,21 +684,60 @@ var BPMSite = (function () {
 		return typeof hero.accuracy === "number" && hero.accuracy > 0;
 	};
 
-	// ===== party mates without party data =====
-	// For some accounts deadlock-api has no party flag (same_party=true answers [] over all time). A mate of the plain
-	// same-team list then counts as a party mate with SURE games together, or with ENOUGH of which SHARE began soon after
-	// the shared game before (match ids grow with time: NEAR ids are about three times 90 minutes). Callers add Steam
-	// friends.
+	// ===== party mates =====
+	// deadlock-api's party flag (same_party) only means Steam friends on one team, so for every player those who were on
+	// their team more often than a stranger would be count too (design D16). A stranger is on your team in 5 of 11 shared
+	// matches. chance: of at least as many games together among all shared ones. A party mate: under SURE_CHANCE; or
+	// MATE_MIN games together or more, under LIKELY_CHANCE, and at least half of the later ones began soon after the game
+	// before (match ids grow with time: NEAR ids are about three times 90 minutes). Callers add Steam friends.
 
-	var ENOUGH = 10, SURE = 30, NEAR = 111000, SHARE = 0.35;
-	page.MATE_MIN = ENOUGH;
+	var ON_TEAM = 5 / 11, SURE_CHANCE = 0.01, LIKELY_CHANCE = 0.05, NEAR = 111000;
+	// (with fewer, even none as an enemy leaves the chance at 5% or more)
+	page.MATE_MIN = 4;
 
-	// games: matches played together; ids: their match ids
-	page.partyLike = function (games, ids) {
-		if (!(games >= ENOUGH)) return false;
+	// P(at least k of n) at ON_TEAM, for k above the mean (the callers' only case that can pass)
+	function chanceOfAtLeast(k, n) {
+		if (k <= n * ON_TEAM) return 1;
+		var log = k * Math.log(ON_TEAM) + (n - k) * Math.log(1 - ON_TEAM);
+		for (var i = 1; i <= n - k; i++) log += Math.log((k + i) / i);
+		var term = Math.exp(log), sum = 0;
+		for (var x = k; x <= n; x++) {
+			sum += term;
+			term *= (n - x) / (x + 1) * ON_TEAM / (1 - ON_TEAM);
+		}
+		return sum;
+	}
+
+	// games: matches on the same team; enemies: matches against each other; ids: the match ids of the former
+	page.partyLike = function (games, enemies, ids) {
+		if (!(games >= page.MATE_MIN)) return false;
+		var chance = chanceOfAtLeast(games, games + (enemies || 0));
+		if (chance < SURE_CHANCE) return true;
+		if (!(chance < LIKELY_CHANCE)) return false;
 		var order = (ids || []).map(Number).sort(function (low, high) { return low - high; });
 		var soon = order.filter(function (id, n) { return n > 0 && id - order[n - 1] <= NEAR; });
-		return games >= SURE || soon.length >= SHARE * games;
+		return soon.length >= (games - 1) / 2;
+	};
+
+	// Which of a mate-stats answer's accounts are party mates by that rule, those in known (already counted) left out.
+	// askEnemies() gives the player's enemy-stats answer from 1 game up; it is asked only when some mate could pass with
+	// no game as an enemy. chances (optional): filled with account -> that chance for every row of the answer; the known
+	// ones need theirs too, so enemies are also asked when there are any
+	page.likelyMates = function (mates, known, askEnemies, chances) {
+		var could = (mates || []).filter(function (row) {
+			return row && !known[row.mate_id] && page.partyLike(row.matches_played, 0, row.matches);
+		});
+		if (!could.length && !(chances && Object.keys(known).length)) return Promise.resolve([]);
+		return askEnemies().then(function (answer) {
+			var against = {};
+			(answer || []).forEach(function (row) { against[row.enemy_id] = row.matches_played; });
+			if (chances) (mates || []).forEach(function (row) {
+				chances[row.mate_id] = chanceOfAtLeast(row.matches_played, row.matches_played + (against[row.mate_id] || 0));
+			});
+			return could.filter(function (row) {
+				return page.partyLike(row.matches_played, against[row.mate_id], row.matches);
+			}).map(function (row) { return row.mate_id; });
+		});
 	};
 
 	return page;

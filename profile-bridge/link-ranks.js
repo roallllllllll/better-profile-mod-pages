@@ -17,7 +17,7 @@ function currentSeason() { return BPMSite.seasonOfTime(Date.now() / 1000); }
 // Loaded players are saved in the browser (some hundred bytes apiece) and appear immediately on the next request, a
 // restart of the game included.
 
-var STORE_PREFIX = "bpm_player_", BADGE_PREFIX = "bpm_badge_", HISTORY_PREFIX = "bpm_rh_", PARTY_PREFIX = "bpm_party2_";
+var STORE_PREFIX = "bpm_player_", BADGE_PREFIX = "bpm_badge_", HISTORY_PREFIX = "bpm_rh_", PARTY_PREFIX = "bpm_party3_";
 
 // (also read by matchdata.js)
 function stored(acc) { return Kept.young(STORE_PREFIX + acc, PLAYER_KEEP_MS); }
@@ -122,6 +122,7 @@ function fromHistory(answer) {
 // marked ask: 1
 function rankFix(list, keptOnly) {
 	return Promise.all((list || []).map(function (answer) {
+		answer = BPMSite.lostRank(answer);
 		if (!rankPending(answer)) return answer;
 		var kept = storedBadge(answer.account_id);
 		if (kept && kept[0] > 0) return assumed(answer, kept[0], kept[2] !== 0, kept[3] || 0, kept[4] || 0);
@@ -283,47 +284,80 @@ function friendGroups(profiles, sides, pairs) {
 	return groups.sort(function (a, b) { return a[0] < b[0] ? -1 : 1; });
 }
 
-// Build 119: who a player was in a party with (deadlock-api's same_party flag, as the Teammates tab), kept 6 h per
-// player. Without party data (the flag is missing for some accounts): the plain same-team list and the Teammates tab's
-// estimate (sitekit.js partyLike). Build 153: one party game together on record is enough.
-var PH_PREFIX = "bpm_ph4_", PH_MIN = 1, PH_WORKERS = 3;
+// A ranked match has parties of two at most, so each account is in one pair at most: pairs of Steam friends before
+// estimated ones, then the lower chance of a stranger being on the team that often. pairs: [a, b, Steam friends, chance];
+// none yet (the first answer): only the friends who have no other friend there, so no icon moves afterwards
+function duoGroups(profiles, sides, pairs) {
+	var links = {}, count = {};
+	function link(a, b, friend, chance) {
+		if (a === b || !sides[a] || sides[a] !== sides[b]) return;
+		var both = [a, b].sort(), key = both.join();
+		var one = links[key] || (links[key] = { key: key, both: both, friend: false, chance: 1 });
+		one.friend = one.friend || friend;
+		if (chance < one.chance) one.chance = chance;
+	}
+	profiles.forEach(function (profile) {
+		(profile.friends || []).forEach(function (friend) {
+			link(String(profile.account_id), String(friend.account_id), true);
+		});
+	});
+	(pairs || []).forEach(function (pair) { link(String(pair[0]), String(pair[1]), pair[2], pair[3]); });
+	var all = Object.keys(links).map(function (key) { return links[key]; });
+	all.forEach(function (one) {
+		one.both.forEach(function (acc) { count[acc] = (count[acc] || 0) + 1; });
+	});
+	if (!pairs) all = all.filter(function (one) { return count[one.both[0]] === 1 && count[one.both[1]] === 1; });
+	all.sort(function (x, y) { return y.friend - x.friend || x.chance - y.chance || (x.key < y.key ? -1 : 1); });
+	var taken = {};
+	return all.filter(function (one) {
+		if (taken[one.both[0]] || taken[one.both[1]]) return false;
+		taken[one.both[0]] = taken[one.both[1]] = true;
+		return true;
+	}).map(function (one) { return one.both; }).sort(function (a, b) { return a[0] < b[0] ? -1 : 1; });
+}
+
+// Who a player was in a party with, as the Teammates tab counts it, kept 6 h per player: deadlock-api's same_party
+// mates (build 153: one party game together on record is enough) and, for every player, those sitekit.js likelyMates
+// counts. Steam friends are paired by friendGroups / duoGroups. { m: the mates, f: the same_party ones (Steam friends),
+// c: account -> chance (sitekit.js likelyMates), for duoGroups }
+var PH_PREFIX = "bpm_ph5_", PH_MIN = 1, PH_WORKERS = 3;
 
 function partyMates(acc) {
 	var cached = Kept.young(PH_PREFIX + acc, PARTY_KEEP_MS);
-	if (cached && Array.isArray(cached.m)) return Promise.resolve(cached.m);
+	if (cached && Array.isArray(cached.m)) return Promise.resolve(cached);
 
-	function ask(query) { return BPMSite.askData("/v1/players/" + acc + "/mate-stats?" + query, "ph"); }
-
-	function keep(list, counts) {
-		var mates = (list || []).filter(function (mate) { return mate && counts(mate); })
-			.map(function (mate) { return String(mate.mate_id); });
-		Kept.save(PH_PREFIX + acc, { at: Date.now(), m: mates });
-		return mates;
-	}
+	function ask(route, query) { return BPMSite.askData("/v1/players/" + acc + "/" + route + "?" + query, "ph"); }
 
 	// (1.98 rebuild 4: an account without party data skips the party ask for 3 days. Flag shared with matchdata.js
-	// loadMates: no same_party row at all, 1 game, all time)
+	// partyList: no same_party row at all, 1 game, all time)
 	var flag = BPMSite.recallEntry("bpm_pv_spe2_" + acc, 3 * DAY_MS), noData = Boolean(flag) && flag.d === 1;
-	var party = noData ? Promise.resolve([]) : ask("same_party=true&min_matches_played=" + PH_MIN);
-	return party.then(function (list) {
-		if (list && list.length) return keep(list, function (mate) { return mate.matches_played >= PH_MIN; });
-		if (!noData) BPMSite.rememberEntry("bpm_pv_spe2_" + acc, { d: 1 });
-		return ask("min_matches_played=" + BPMSite.MATE_MIN).then(function (all) {
-			return keep(all, function (mate) { return BPMSite.partyLike(mate.matches_played, mate.matches); });
+	var party = noData ? Promise.resolve([]) : ask("mate-stats", "same_party=true&min_matches_played=" + PH_MIN);
+	var all = ask("mate-stats", "min_matches_played=" + BPMSite.MATE_MIN);
+	return Promise.all([party, all]).then(function (both) {
+		var known = {}, chances = {};
+		(both[0] || []).forEach(function (mate) { if (mate && mate.matches_played >= PH_MIN) known[mate.mate_id] = 1; });
+		if (!noData && !(both[0] || []).length) BPMSite.rememberEntry("bpm_pv_spe2_" + acc, { d: 1 });
+		return BPMSite.likelyMates(both[1], known, function () {
+			return ask("enemy-stats", "min_matches_played=1");
+		}, chances).then(function (likely) {
+			var flagged = Object.keys(known);
+			var found = { at: Date.now(), m: flagged.concat(likely.map(String)), f: flagged, c: chances };
+			Kept.save(PH_PREFIX + acc, found);
+			return found;
 		});
 	});
 }
 
-// the party history of a line-up, a few players asked at a time. Resolves { e: [a, b] pairs on the same side, n: players
-// answered, f: players failed, d: players with any party mates on record }
+// the party history of a line-up, a few players asked at a time. Resolves { e: [a, b, Steam friends, chance] pairs on
+// the same side, n: players answered, f: players failed, d: players with any party mates on record }
 function partyHistory(sides) {
 	var waiting = Object.keys(sides), found = { e: [], n: 0, f: 0, d: 0 };
 
 	function take(acc, mates) {
 		found.n += 1;
-		if (mates.length) found.d += 1;
-		mates.forEach(function (mate) {
-			if (mate !== acc && sides[mate] === sides[acc]) found.e.push([acc, mate]);
+		if (mates.m.length) found.d += 1;
+		mates.m.forEach(function (mate) {
+			if (mate !== acc && sides[mate] === sides[acc]) found.e.push([acc, mate, mates.f.indexOf(mate) >= 0, mates.c[mate]]);
 		});
 	}
 
@@ -351,29 +385,31 @@ function lineupKey(teams) {
 }
 
 // Steam's profiles of the line-up, sent as stage 1 the moment they are there
-function steamStage(job, sides) {
+function steamStage(job, sides, group) {
 	var path = "/v1/players/steam?account_ids=" + Object.keys(sides).sort().join();
 	return BPMSite.askData(path).then(function (answer) {
 		var profiles = answer || [];
-		job.send({ k: "groups", d: friendGroups(profiles, sides), st: 1 }, 0);
+		job.send({ k: "groups", d: group(profiles, sides), st: 1 }, 0);
 		return { profiles: profiles };
 	}).catch(function (error) { return { lost: String(error) }; });
 }
 
 // Party marks of a match (f / e: the two teams' accounts). The same line-up is answered from storage for a few hours.
 // Build 119: two stages: Steam friends first (st 1), then with the pairs from the party history (st 2), which takes longer
+// rk=1: a ranked match, pairs only (duoGroups), kept apart from the same line-up's other answer
 jobs.party = function (job) {
 	var teams = ["f", "e"].map(function (name) { return job.accounts(name); });
 	var sides = sidesOf(teams[0], teams[1]);
 	function marks(groups, more) { job.send(Object.assign({ k: "groups", d: groups }, more), more && more.st === 1 ? 0 : 1); }
 	if (!Object.keys(sides).length) return marks([]);
-	var key = lineupKey(teams), cached = Kept.young(key, PARTY_KEEP_MS);
+	var ranked = job.P.get("rk") === "1", group = ranked ? duoGroups : friendGroups;
+	var key = lineupKey(teams) + (ranked ? "_r" : ""), cached = Kept.young(key, PARTY_KEEP_MS);
 	if (cached) return marks(cached.g);
 	job.send({ k: "open" }, 0);
-	steamStage(job, sides).then(function (steam) {
+	steamStage(job, sides, group).then(function (steam) {
 		return partyHistory(sides).then(function (history) {
 			if (!steam.profiles && !history.n) return job.fail(steam.lost || "no answer");
-			var groups = friendGroups(steam.profiles || [], sides, history.e);
+			var groups = group(steam.profiles || [], sides, history.e);
 			// (kept only when both stages answered: a failed one is asked again next time)
 			if (steam.profiles && !history.f) Kept.save(key, { at: Date.now(), g: groups });
 			marks(groups, { st: 2, ph: history.e.length, pn: history.n, pf: history.f, pd: history.d });
@@ -485,6 +521,7 @@ function spotsOf(entries, num) {
 function seasonPoints(rows, season) {
 	var points = {};
 	rows.forEach(function (row) {
+		row = BPMSite.lostRank(row);
 		var match = row && row.last_match;
 		if (!match || !(match.start_time >= season.start) || (season.end && match.start_time >= season.end)) return;
 		var value = match.player_rank_final_flat_progress;
@@ -683,16 +720,17 @@ function heroTotals(heroes) {
 
 // ===== profile: rank progress =====
 
-// demotion shields left after a match (build 138), null when unknown: a win, which may rank up and give some.
-// floor / size: where the subrank of the badge after the match starts in rank points (null without points).
-// (build 140: a match that moved you down a subrank gives one, none above Phantom I)
+// demotion shields left after a match, null when unknown. They are set anew at every change of subrank (2.00 task 7.12):
+// 3 on a I, else 1, none above Phantom I; without a change, the match's own count less the one it used.
+// floor / size: where the subrank of the badge after the match starts in rank points (null without points)
 function shieldsAfter(match, badge, floor, size) {
-	var had = match.player_rank_initial_demotion_protection_games, before = match.player_rank_initial_flat_progress;
-	var placed = floor !== null && typeof before === "number";
-	if (typeof had !== "number" || (placed && before < floor)) return null;
-	var left = Math.max(0, had - (match.player_rank_consumed_demotion_protection ? 1 : 0));
-	var dropped = placed && before >= floor + size;
-	return Math.min(3, left + (dropped && badge <= 91 ? 1 : 0));
+	var before = match.player_rank_initial_flat_progress;
+	if (floor !== null && typeof before === "number" && (before < floor || before >= floor + size)) {
+		return badge > 91 ? 0 : badge % 10 === 1 ? 3 : 1;
+	}
+	var had = match.player_rank_initial_demotion_protection_games;
+	if (typeof had !== "number") return null;
+	return Math.max(0, had - (match.player_rank_consumed_demotion_protection ? 1 : 0));
 }
 
 // What the profile keeps as saved.g and sends as "g": [badge, rank points, points into the subrank, points the subrank
@@ -722,7 +760,7 @@ function pendingProgress(answer) {
 // may need half a minute.
 
 // saved entry field = message kind, in the order they are replayed
-var REPLAY = ["t", "u", "r", "st", "p", "g", "pk", "hs", "f"];
+var REPLAY = ["t", "u", "r", "fc", "st", "p", "g", "pk", "hs", "f"];
 var PROFILE_HISTORY_FRESH_MS = 15 * 60 * 1000;
 
 function Profile(job) {
@@ -759,13 +797,15 @@ Object.assign(Profile.prototype, {
 			since = badge[4];
 		}
 		if (!g[4] && g.length > 6) g[6] = gameStreak(this.acc, streak, since);
+		// (2.00 task 7.13) the rank calculation counts from the match at g[7] on: it needs the streak at that match too
+		if (g.length > 8 && g[6] !== this.saved.g[6]) g[9] = this.saved.g[6];
 		this.give("g", g);
 	},
 
 	replay: function () {
 		var profile = this, saved = this.saved;
 		REPLAY.forEach(function (field) {
-			if (!saved[field]) return;
+			if (!saved[field] && saved[field] !== 0) return;
 			if (field === "g") return profile.giveRank();
 			profile.give(field, saved[field], field === "t" ? { full: saved.full } : null);
 		});
@@ -778,7 +818,7 @@ Object.assign(Profile.prototype, {
 	loadRank: function () {
 		var profile = this;
 		return BPMSite.askData("/v1/players/" + this.acc + "/rank").then(function (answer) {
-			if (!answer || !rankPending(answer)) return answer;
+			if (!answer || !rankPending(answer)) return BPMSite.lostRank(answer);
 			return rankFix([Object.assign({ account_id: Number(profile.acc) }, answer)])
 				.then(function (list) { return list[0]; });
 		}).then(function (answer) {
@@ -848,6 +888,7 @@ Object.assign(Profile.prototype, {
 		[["u", 1], ["r", 4]].forEach(function (pair) {
 			profile.publish(pair[0], record(played.filter(function (row) { return row[M.mode] === pair[1]; })));
 		});
+		this.publish("fc", BPMRecord.fastClimb(rows) ? 1 : 0);
 		this.publish("st", streakRows(this.acc, rows));
 		var points = rankPoints(rows);
 		storeHistory(this.acc, points);
