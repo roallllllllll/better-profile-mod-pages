@@ -397,19 +397,30 @@ function steamStage(job, sides, group) {
 // Party marks of a match (f / e: the two teams' accounts). The same line-up is answered from storage for a few hours.
 // Build 119: two stages: Steam friends first (st 1), then with the pairs from the party history (st 2), which takes longer
 // rk=1: a ranked match, pairs only (duoGroups), kept apart from the same line-up's other answer
+// mp: the own party as the game marks it (2.00 task 10.4): one group as it is, its players left out of the rest, so
+// nothing is asked about their party history and nobody else joins them
 jobs.party = function (job) {
 	var teams = ["f", "e"].map(function (name) { return job.accounts(name); });
 	var sides = sidesOf(teams[0], teams[1]);
 	function marks(groups, more) { job.send(Object.assign({ k: "groups", d: groups }, more), more && more.st === 1 ? 0 : 1); }
 	if (!Object.keys(sides).length) return marks([]);
 	var ranked = job.P.get("rk") === "1", group = ranked ? duoGroups : friendGroups;
-	var key = lineupKey(teams) + (ranked ? "_r" : ""), cached = Kept.young(key, PARTY_KEEP_MS);
+	var mine = job.accounts("mp").filter(function (acc) { return sides[acc]; }).sort(), rest = Object.assign({}, sides);
+	if (mine.length < 2) mine = [];
+	mine.forEach(function (acc) { delete rest[acc]; });
+	function withMine(profiles, among, pairs) {
+		var groups = group(profiles, among, pairs);
+		return mine.length ? groups.concat([mine]).sort(function (a, b) { return a[0] < b[0] ? -1 : 1; }) : groups;
+	}
+	var key = lineupKey(teams) + (ranked ? "_r" : "") + (mine.length ? "_p" + mine.join(".") : "");
+	var cached = Kept.young(key, PARTY_KEEP_MS);
 	if (cached) return marks(cached.g);
+	if (!Object.keys(rest).length) return marks([mine]);
 	job.send({ k: "open" }, 0);
-	steamStage(job, sides, group).then(function (steam) {
-		return partyHistory(sides).then(function (history) {
+	steamStage(job, rest, withMine).then(function (steam) {
+		return partyHistory(rest).then(function (history) {
 			if (!steam.profiles && !history.n) return job.fail(steam.lost || "no answer");
-			var groups = group(steam.profiles || [], sides, history.e);
+			var groups = withMine(steam.profiles || [], rest, history.e);
 			// (kept only when both stages answered: a failed one is asked again next time)
 			if (steam.profiles && !history.f) Kept.save(key, { at: Date.now(), g: groups });
 			marks(groups, { st: 2, ph: history.e.length, pn: history.n, pf: history.f, pd: history.d });
