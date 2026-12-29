@@ -486,7 +486,11 @@ function storedCfg() {
 	return (entry && entry.c) || {};
 }
 
-function cfgMessage(settings) { return { k: "prefs", d: settings, clr: storedClr() }; }
+function cfgMessage(settings) {
+	var message = { k: "prefs", d: settings, clr: storedClr() }, kind = keptKind();
+	if (kind) message.mk = kind;
+	return message;
+}
 
 // cfg sends the kept settings; setcfg (c: JSON) keeps new ones and sends back what was kept
 jobs.cfg = function (job) {

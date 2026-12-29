@@ -431,6 +431,13 @@ jobs.party = function (job) {
 // The marks the mod showed in a match's player list, for its post-game screen (another screen of the game, which only
 // shares this storage): { at, l: [{ a: line-up, m: { account: [color number, party size] } }] }, newest first.
 var MARKS_KEY = "bpm_pmarks", MARKS_KEPT = 10;
+// the type of the latest match, for the profile opened in it (link-saved.js cfgMessage)
+var KIND_KEY = "bpm_mkind", KIND_KEEP_MS = 90 * 60 * 1000;
+
+function keptKind() {
+	var kept = Kept.young(KIND_KEY, KIND_KEEP_MS);
+	return (kept && kept.k) || "";
+}
 
 function keptMarks() {
 	var kept = Kept.young(MARKS_KEY, PARTY_KEEP_MS);
@@ -443,8 +450,16 @@ jobs.pkeep = function (job) {
 		var part = mark.split(".");
 		if (part.length === 3) marks[part[0]] = [Number(part[1]), Number(part[2])];
 	});
+	// (2.00 tasks 9.2, 10.3: b the pre-match screen's badges, k the match type, for the screens that don't see them)
+	var badges = {};
+	String(job.P.get("b") || "").split(",").forEach(function (one) {
+		var part = one.split(".");
+		if (part.length === 2) badges[part[0]] = Number(part[1]);
+	});
 	var others = keptMarks().filter(function (match) { return match.a.join() !== line.join(); });
-	Kept.save(MARKS_KEY, { at: Date.now(), l: [{ a: line, m: marks }].concat(others).slice(0, MARKS_KEPT) });
+	Kept.save(MARKS_KEY, { at: Date.now(), l: [{ a: line, m: marks, b: badges }].concat(others).slice(0, MARKS_KEPT) });
+	var kind = job.P.get("k");
+	if (/^(ranked|unranked|brawl)$/.test(kind || "")) Kept.save(KIND_KEY, { at: Date.now(), k: kind });
 	job.done();
 };
 
@@ -454,10 +469,12 @@ jobs.pmarks = function (job) {
 	var match = keptMarks().filter(function (kept) {
 		return accs.filter(function (acc) { return kept.a.indexOf(acc) >= 0; }).length >= need;
 	})[0];
+	var badges = {};
 	accs.forEach(function (acc) {
 		if (match && match.m[acc]) out[acc] = match.m[acc];
+		if (match && match.b && typeof match.b[acc] === "number") badges[acc] = match.b[acc];
 	});
-	job.send({ k: "pm", d: out }, 1);
+	job.send({ k: "pm", d: out, b: badges }, 1);
 };
 
 // ===== leaderboard =====
