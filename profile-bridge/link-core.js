@@ -45,7 +45,8 @@ var savedState = null;   // the saved-answer-first state that is on (link-page.j
 
 // Titles leave one at a time, far enough apart for the game to see each of them.
 var Outbox = (function () {
-	var GAP_MS = 250;
+	// (a job with rs=1 comes from a script that asks for a lost title again: its titles leave closer together)
+	var GAP_MS = 250, RESEND_GAP_MS = 100;
 	var waiting = [], pumping = false, count = 0;
 
 	function title(entry) {
@@ -53,9 +54,14 @@ var Outbox = (function () {
 		if (entry.ack) return "ACK" + job.prefix + job.req;
 		count += 1;
 		// a: how the last deadlock-api request ended (sitekit.js), told once; left out when there was none since
+		entry.sent = true;
 		var reached = BPMSite.askApi.up;
 		BPMSite.askApi.up = undefined;
-		return job.prefix + JSON.stringify({ q: job.req, s: count, f: entry.last ? 1 : 0, a: reached, d: entry.data });
+		if (reached !== undefined) entry.a = reached;
+		// n: which title of its job this is; r: it was asked for again
+		return job.prefix + JSON.stringify({
+			q: job.req, s: count, n: entry.n, r: entry.again, f: entry.last ? 1 : 0, a: entry.a, d: entry.data
+		});
 	}
 
 	function pump() {
@@ -63,7 +69,7 @@ var Outbox = (function () {
 		pumping = entry !== undefined;
 		if (!pumping) return;
 		document.title = title(entry);
-		setTimeout(pump, GAP_MS);
+		setTimeout(pump, entry.job.resends ? RESEND_GAP_MS : GAP_MS);
 	}
 
 	function start() {
@@ -87,6 +93,8 @@ function Job(params) {
 	this.prefix = params.get("p") || "";
 	this.req = Number(params.get("q"));
 	this.asked = false;   // an answer was queued
+	this.resends = params.get("rs") === "1";
+	this.log = [];   // every message of the job, to send again
 }
 
 // items in groups whose summed cost stays within room (one that is too big alone gets a group of its own)
@@ -122,7 +130,21 @@ Object.assign(Job.prototype, {
 		// (an answer says as much as a "started" still waiting to go out)
 		if (!this.asked) Outbox.filter(function (entry) { return !(entry.ack && entry.job === job); });
 		this.asked = true;
-		Outbox.add({ job: this, data: data, last: fin });
+		var entry = { job: this, data: data, last: fin, n: this.log.length + 1 };
+		this.log.push(entry);
+		Outbox.add(entry);
+	},
+
+	// the game missed title `from`: that one and everything after it once more, in order
+	again: function (from) {
+		var job = this;
+		if (from > job.log.length) return;
+		Outbox.filter(function (entry) { return entry.job !== job; });
+		job.log.slice(from - 1).forEach(function (entry) {
+			// (one already sent is marked; one still waiting goes out as it would have)
+			if (entry.sent) entry.again = 1;
+			Outbox.add(entry);
+		});
 	},
 
 	// the last message: nothing more to say, or what went wrong
@@ -187,7 +209,11 @@ var jobs = {};     // name -> what it does (link-saved.js, link-ranks.js, link-p
 function start() {
 	var text = location.hash.slice(1) || location.search.slice(1);
 	var job = new Job(new URLSearchParams(text));
-	if (current && current.prefix === job.prefix && current.req === job.req) return;
+	if (current && current.prefix === job.prefix && current.req === job.req) {
+		var from = Number(job.P.get("from"));
+		if (from > 0) current.again(from);
+		return;
+	}
 	current = job;
 	// an earlier job still running on saved answers (kfRun) must not lend that to this one (2.00 task 6.8)
 	if (savedState) keepFirst(null);
