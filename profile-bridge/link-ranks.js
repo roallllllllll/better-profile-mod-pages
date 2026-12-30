@@ -132,12 +132,42 @@ function rankFix(list, keptOnly) {
 
 // ===== badge codes =====
 
+// Results the mod read off the post-game scoreboard (the profile job's res: [id, start, mode, game mode, won]). They
+// count in the streaks only, never in the match lists: a row the game or deadlock-api has for the match replaces it
+var RESULT_PREFIX = "bpm_pv_res_";
+function sameGame(a, b) { return (a.id > 0 && a.id === b.id) || Math.abs(a.start - b.start) <= 180; }
+function keptResults(acc) {
+	var rows;
+	try { rows = JSON.parse(BPMSite.text(RESULT_PREFIX + acc)).d; } catch (nothing) { }
+	return Array.isArray(rows) ? rows : [];
+}
+function storeResults(acc, sent) {
+	if (!isNumber(acc) || !Array.isArray(sent)) return;
+	var rows = keptResults(acc), before = rows.length;
+	sent.forEach(function (one) {
+		if (!Array.isArray(one) || one.length < 5 || !(one[1] > 0)) return;
+		var had = rows.some(function (row) { return sameGame({ id: row[0], start: row[1] }, { id: one[0], start: one[1] }); });
+		if (!had) rows.push(one.slice(0, 5).map(Number));
+	});
+	if (rows.length > before) BPMSite.put(RESULT_PREFIX + acc, JSON.stringify({ at: Date.now(), d: rows.slice(-10) }));
+}
+// the kept results no row of `have` ([{ id, start }]) stands for
+function newResults(acc, have) {
+	return keptResults(acc).filter(function (row) {
+		return !have.some(function (other) { return sameGame({ id: row[0], start: row[1] }, other); });
+	});
+}
+
 // (2.00 task 7.2) deadlock-api's ranked streak ends with its latest ranked match (started at since); the ranked matches
 // the game kept that are newer than that (deadlock-api lacks them, or not yet) go on top: a loss restarts the count
 function gameStreak(acc, streak, since) {
 	if (!(since > 0)) return streak;
 	// [id, hero, start, length, mode (4 ranked), game mode (1 normal), win (2 Not Scored), souls]
-	var newer = BPMRecord.ownMatches(acc).filter(function (row) {
+	var own = BPMRecord.ownMatches(acc);
+	var scored = newResults(acc, own.map(function (row) { return { id: row[0], start: row[2] }; })).map(function (row) {
+		return [row[0], 0, row[1], 0, row[2], row[3], row[4]];
+	});
+	var newer = own.concat(scored).filter(function (row) {
 		return row[2] > since + 180 && row[4] === 4 && row[5] === 1 && row[6] !== 2;
 	}).sort(function (a, b) { return b[2] - a[2]; });
 	var lost = newer.findIndex(function (row) { return !row[6]; });
@@ -717,7 +747,17 @@ function streakType(row) {
 // rows kept for the player are joined in first; Not Scored rows stay out)
 function streakRows(acc, all) {
 	var M = BPMRecord.MATCH_FIELDS;
-	var rows = BPMRecord.mergeOwnMatches(acc, all).slice().sort(function (a, b) { return b[M.t] - a[M.t]; });
+	var rows = BPMRecord.mergeOwnMatches(acc, all).slice();
+	newResults(acc, rows.map(function (row) { return { id: row[M.id], start: row[M.t] }; })).forEach(function (one) {
+		var row = [];
+		row[M.id] = one[0];
+		row[M.t] = one[1];
+		row[M.mode] = one[2];
+		row[M.gmode] = one[3];
+		row[M.win] = one[4];
+		rows.push(row);
+	});
+	rows.sort(function (a, b) { return b[M.t] - a[M.t]; });
 	return [0, 1, 2, -1].map(function (type) {
 		var own = rows.filter(function (row) {
 			return type < 0 ? streakType(row) >= 0 : streakType(row) === type;
@@ -945,4 +985,7 @@ Object.assign(Profile.prototype, {
 	}
 });
 
-jobs.profile = function (job) { new Profile(job).run(); };
+jobs.profile = function (job) {
+	storeResults(job.P.get("acc"), jsonParam(job, "res"));
+	new Profile(job).run();
+};
