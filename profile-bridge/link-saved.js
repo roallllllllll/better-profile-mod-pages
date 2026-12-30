@@ -121,11 +121,13 @@ pvParts.sbm = function (ask) {
 	});
 	var kept = Object.keys(rows).length;
 
-	function answer(api) {
+	function answer(api, part) {
 		var n = Object.keys(rows).length;
 		if (n) ask.job.sendMap("sbp", rows, 0);
 		var about = board || {};
-		ask.job.send({ k: "end", n: n, api: api, dur: about.dur || 0, t: about.t || 0, st: about.st || 0 }, 1);
+		var end = { k: "end", n: n, api: api, dur: about.dur || 0, t: about.t || 0, st: about.st || 0 };
+		if (part) end.part = 1;
+		ask.job.send(end, 1);
 	}
 
 	if (!(Number(id) > 0) || !isNumber(id) || (kept > 1 && rows[ask.acc])) return answer(0);
@@ -134,8 +136,8 @@ pvParts.sbm = function (ask) {
 		var added = addPlayers(rows, ((list || [])[0] || {}).players || []);
 		answer(added || kept < 2 ? 1 : 0);
 	}).catch(function (error) {
-		// (with rows of its own the drawer gets those, as before)
-		if (kept > 1) return answer(0);
+		// (with rows of its own the drawer gets those; part: the player's own is still missing, the game asks again later)
+		if (kept > 1) return answer(0, !rows[ask.acc]);
 		if (/HTTP 404/.test(String(error))) return answer(1);
 		ask.fail(error);
 	});

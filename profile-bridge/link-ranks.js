@@ -60,7 +60,9 @@ function storeHistory(acc, points) {
 // occasionally clear out saved players, badges, histories and line-ups that haven't been used for long
 function prune() {
 	var kinds = [[STORE_PREFIX, stored], [BADGE_PREFIX, storedBadge], [HISTORY_PREFIX, storedHistory],
-		[PARTY_PREFIX, function (lineup) { return Kept.young(PARTY_PREFIX + lineup, PARTY_KEEP_MS); }]];
+		[PARTY_PREFIX, function (lineup) { return Kept.young(PARTY_PREFIX + lineup, PARTY_KEEP_MS); }],
+		// (deadlock-api has those matches long before)
+		[RESULT_PREFIX, function (acc) { return Kept.young(RESULT_PREFIX + acc, 7 * DAY_MS); }]];
 	kinds.forEach(function (kind) {
 		Kept.suffixes(kind[0]).filter(function (name) { return !kind[1](name); })
 			.forEach(function (name) { Kept.remove(kind[0] + name); });
@@ -104,7 +106,8 @@ function assumed(answer, badge, old, streak, since) {
 	return Object.assign({}, answer, { badge: badge, pending: 1, keptOld: old, keptStreak: streak, keptSince: since });
 }
 
-// the badge of the newest ranked match in the player's match history, kept; the answer as it is without one
+// the badge of the newest ranked match in the player's match history, kept; the answer as it is without one. A failed
+// request says nothing about the rank: the answer comes back marked lost: 1 (404: no history, which is an answer)
 function fromHistory(answer) {
 	return BPMSite.askData("/v1/players/" + answer.account_id + "/match-history", "rank").then(function (matches) {
 		var newest = (matches || []).filter(function (match) {
@@ -114,7 +117,9 @@ function fromHistory(answer) {
 		var start = newest.start_time, old = start < currentSeason().start;
 		storeBadge(answer.account_id, newest.ranked_display_badge, old, 0, start);
 		return Object.assign(assumed(answer, newest.ranked_display_badge, old, 0, start), { last_match: { start_time: start } });
-	}).catch(function () { return answer; });
+	}).catch(function (error) {
+		return /HTTP 404/.test(String(error)) ? answer : Object.assign({}, answer, { lost: 1 });
+	});
 }
 
 // Answers with pending rank data keep the last known badge: the stored one, else the newest ranked match's in the match
@@ -132,7 +137,8 @@ function rankFix(list, keptOnly) {
 
 // ===== badge codes =====
 
-// Results the mod read off the post-game scoreboard (the profile job's res: [id, start, mode, game mode, won]). They
+// Results the mod read off the post-game scoreboard ("results"; until rebuild 119 the profile job's res), kept per player
+// as [id, start, mode, game mode, won]. They
 // count in the streaks only, never in the match lists: a row the game or deadlock-api has for the match replaces it
 var RESULT_PREFIX = "bpm_pv_res_";
 function sameGame(a, b) { return (a.id > 0 && a.id === b.id) || Math.abs(a.start - b.start) <= 180; }
@@ -141,15 +147,31 @@ function keptResults(acc) {
 	try { rows = JSON.parse(BPMSite.text(RESULT_PREFIX + acc)).d; } catch (nothing) { }
 	return Array.isArray(rows) ? rows : [];
 }
+// true when one of them is new
 function storeResults(acc, sent) {
-	if (!isNumber(acc) || !Array.isArray(sent)) return;
+	if (!isNumber(acc) || !Array.isArray(sent)) return false;
 	var rows = keptResults(acc), before = rows.length;
 	sent.forEach(function (one) {
 		if (!Array.isArray(one) || one.length < 5 || !(one[1] > 0)) return;
 		var had = rows.some(function (row) { return sameGame({ id: row[0], start: row[1] }, { id: one[0], start: one[1] }); });
 		if (!had) rows.push(one.slice(0, 5).map(Number));
 	});
-	if (rows.length > before) BPMSite.put(RESULT_PREFIX + acc, JSON.stringify({ at: Date.now(), d: rows.slice(-10) }));
+	if (rows.length === before) return false;
+	BPMSite.put(RESULT_PREFIX + acc, JSON.stringify({ at: Date.now(), d: rows.slice(-10) }));
+	return true;
+}
+// Whose matches this storage got news of, for the game's other screens ("allbadges" tells them): { at, m: { acc: ms } }
+var FRESH_KEY = "bpm_fresh", FRESH_MOST = 60;
+function freshPlayers() {
+	var kept = Kept.young(FRESH_KEY, DAY_MS);
+	return (kept && kept.m) || {};
+}
+function noteFresh(accs) {
+	if (!accs.length) return;
+	var now = Date.now(), all = freshPlayers(), out = {};
+	accs.forEach(function (acc) { all[acc] = now; });
+	Object.keys(all).sort(function (a, b) { return all[b] - all[a]; }).slice(0, FRESH_MOST).forEach(function (acc) { out[acc] = all[acc]; });
+	Kept.save(FRESH_KEY, { at: now, m: out });
 }
 // the kept results no row of `have` ([{ id, start }]) stands for
 function newResults(acc, have) {
@@ -208,6 +230,7 @@ function freshRanks(job, accs, sent) {
 	}).then(function (list) {
 		var changed = {};
 		list.forEach(function (answer) {
+			if (answer.lost) return;
 			var acc = answer.account_id, now = reading(answer);
 			if (!answer.pending) storeBadge(acc, now.badge, now.old, now.streak, now.since);
 			var code = badgeFor(job, now.badge, now.old, gameStreak(acc, now.streak, now.since));
@@ -232,20 +255,28 @@ jobs.ranks = function (job) {
 
 // Everything saved, newest viewed first, sent as lists of "account:badge:minutes old", so a freshly started game screen
 // has all badges from the outset. A since time limits it to lookups made after it, which is how one screen picks up what
-// the others found. The accounts listed in accs are fetched again.
+// the others found. The accounts listed in accs are fetched again. Only what the game can use goes out (bpm_core.js
+// BADGE_HIDE_AFTER, BADGES_KEPT): the fresh ones wait behind the list, 250 ms a title.
+var LIST_DAYS = 7, LIST_MOST = 600;
+
 jobs.allbadges = function (job) {
 	var now = Date.now(), since = Number(job.P.get("since")) || 0, accs = job.accounts();
 	// builds that have settings (sz=2) receive them together with the badges
 	if (Number(job.P.get("sz")) >= 2) job.sendSplit(cfgMessage(storedCfg()), CFG_MAPS, 0);
+	// (a minute more than asked, in case an answer got lost: the mod goes by the time, so twice does no harm)
+	var fresh = freshPlayers(), news = {};
+	Object.keys(fresh).forEach(function (acc) { if (since && fresh[acc] >= since - 60000) news[acc] = fresh[acc]; });
+	job.sendMap("news", news, 0);
 	var badges = [];
 	Kept.suffixes(BADGE_PREFIX).forEach(function (acc) {
 		var entry = storedBadge(acc);
-		if (!entry || entry[1] < since) return;
+		if (!entry || entry[1] < since || now - entry[1] >= LIST_DAYS * DAY_MS) return;
 		var age = now - entry[1];
 		// (lacking a season flag it is reported as old, so it gets fetched again shortly)
 		badges.push({ acc: acc, code: keptCode(job, acc, entry), age: entry.length > 2 ? age : Math.max(age, 4 * HOUR_MS) });
 	});
 	badges.sort(function (a, b) { return a.age - b.age; });
+	badges = badges.slice(0, LIST_MOST);
 	var known = {};
 	var texts = badges.map(function (badge) {
 		known[badge.acc] = badge.code;
@@ -459,7 +490,8 @@ jobs.party = function (job) {
 };
 
 // The marks the mod showed in a match's player list, for its post-game screen (another screen of the game, which only
-// shares this storage): { at, l: [{ a: line-up, m: { account: [color number, party size] } }] }, newest first.
+// shares this storage): { at, l: [{ a: line-up, m: { account: [color number, party size] }, b, k: match type, t: ms last
+// saved during the match }] }, newest first.
 var MARKS_KEY = "bpm_pmarks", MARKS_KEPT = 10;
 // the type of the latest match, for the profile opened in it (link-saved.js cfgMessage)
 var KIND_KEY = "bpm_mkind", KIND_KEEP_MS = 90 * 60 * 1000;
@@ -474,6 +506,9 @@ function keptMarks() {
 	return (kept && kept.l) || [];
 }
 
+// match type -> [mode, game mode]
+var MODES_OF_KIND = { ranked: [4, 1], unranked: [1, 1], brawl: [1, 4] };
+
 jobs.pkeep = function (job) {
 	var line = job.accounts("a").sort(), marks = {};
 	String(job.P.get("m") || "").split(",").forEach(function (mark) {
@@ -486,10 +521,12 @@ jobs.pkeep = function (job) {
 		var part = one.split(".");
 		if (part.length === 2) badges[part[0]] = Number(part[1]);
 	});
-	var others = keptMarks().filter(function (match) { return match.a.join() !== line.join(); });
-	Kept.save(MARKS_KEY, { at: Date.now(), l: [{ a: line, m: marks, b: badges }].concat(others).slice(0, MARKS_KEPT) });
-	var kind = job.P.get("k");
-	if (/^(ranked|unranked|brawl)$/.test(kind || "")) Kept.save(KIND_KEY, { at: Date.now(), k: kind });
+	var kind = MODES_OF_KIND[job.P.get("k")] ? job.P.get("k") : "";
+	function sameLine(match) { return match.a.join() === line.join(); }
+	var before = keptMarks().filter(sameLine)[0] || {}, others = keptMarks().filter(function (match) { return !sameLine(match); });
+	var entry = { a: line, m: marks, b: badges, k: kind || before.k, t: kind ? Date.now() : before.t };
+	Kept.save(MARKS_KEY, { at: Date.now(), l: [entry].concat(others).slice(0, MARKS_KEPT) });
+	if (kind) Kept.save(KIND_KEY, { at: Date.now(), k: kind });
 	job.done();
 };
 
@@ -505,6 +542,27 @@ jobs.pmarks = function (job) {
 		if (match && match.b && typeof match.b[acc] === "number") badges[acc] = match.b[acc];
 	});
 	job.send({ k: "pm", d: out, b: badges }, 1);
+};
+
+// Who won the match just played (id, st: its start in s, won: "account.1,account.0,..."), read off the post-game scoreboard.
+// Its type is that of the line-up the player list saved during it: at least 2 and half of that line-up are in won, and it
+// was saved no longer than 5 min before the start. An older match opened from a profile has none. Answers the
+// number of players and the type, n 0 without a line-up
+jobs.results = function (job) {
+	var id = Number(job.P.get("id")), start = Number(job.P.get("st")), won = {};
+	String(job.P.get("won") || "").split(",").forEach(function (one) {
+		var part = /^(\d+)\.([01])$/.exec(one);
+		if (part) won[part[1]] = Number(part[2]);
+	});
+	var match = keptMarks().filter(function (kept) {
+		var known = kept.a.filter(function (acc) { return acc in won; }).length;
+		return MODES_OF_KIND[kept.k] && Date.now() - kept.t < KIND_KEEP_MS && start < kept.t / 1000 + 300 &&
+			known >= 2 && known * 2 >= kept.a.length;
+	})[0];
+	if (!match || !(id > 0) || !(start * 1000 > Date.now() - KIND_KEEP_MS)) return job.send({ k: "res", n: 0 }, 1);
+	var accs = Object.keys(won), modes = MODES_OF_KIND[match.k];
+	noteFresh(accs.filter(function (acc) { return storeResults(acc, [[id, start, modes[0], modes[1], won[acc]]]); }));
+	job.send({ k: "res", n: accs.length, t: match.k }, 1);
 };
 
 // ===== leaderboard =====
@@ -858,7 +916,7 @@ Object.assign(Profile.prototype, {
 
 	// saved.g with a newer badge look-up's streak if there is one (else a reload brought an ended flame back for a
 	// moment), and with the game's newer matches
-	giveRank: function () {
+	giveRank: function (kept) {
 		var g = this.saved.g.slice(), badge = storedBadge(this.acc), streak = g[6] || 0, since = g[7] || 0;
 		if (badge && badge[4] > since) {
 			streak = badge[3] || 0;
@@ -867,14 +925,14 @@ Object.assign(Profile.prototype, {
 		if (!g[4] && g.length > 6) g[6] = gameStreak(this.acc, streak, since);
 		// (2.00 task 7.13) the rank calculation counts from the match at g[7] on: it needs the streak at that match too
 		if (g.length > 8 && g[6] !== this.saved.g[6]) g[9] = this.saved.g[6];
-		this.give("g", g);
+		this.give("g", g, kept ? { kept: 1 } : null);
 	},
 
 	replay: function () {
 		var profile = this, saved = this.saved;
 		REPLAY.forEach(function (field) {
 			if (!saved[field] && saved[field] !== 0) return;
-			if (field === "g") return profile.giveRank();
+			if (field === "g") return profile.giveRank(true);
 			profile.give(field, saved[field], field === "t" ? { full: saved.full } : null);
 		});
 		var history = storedHistory(this.acc);
@@ -890,7 +948,7 @@ Object.assign(Profile.prototype, {
 			return rankFix([Object.assign({ account_id: Number(profile.acc) }, answer)])
 				.then(function (list) { return list[0]; });
 		}).then(function (answer) {
-			if (answer && typeof answer.badge === "number") profile.takeRank(answer);
+			if (answer && !answer.lost && typeof answer.badge === "number") profile.takeRank(answer);
 		}).catch(function () { });
 	},
 
@@ -936,7 +994,9 @@ Object.assign(Profile.prototype, {
 	// player again shortly afterwards needs no request and their profile appears immediately
 	loadHistory: function () {
 		var profile = this;
-		return BPMRecord.matchLog(this.acc, true, PROFILE_HISTORY_FRESH_MS).then(function (history) {
+		// (new=1: the player comes from a match, so a copy from during it won't do)
+		var age = this.job.P.get("new") === "1" ? 1 : PROFILE_HISTORY_FRESH_MS;
+		return BPMRecord.matchLog(this.acc, true, age).then(function (history) {
 			profile.takeHistory(history.d);
 		}).catch(function () { });
 	},

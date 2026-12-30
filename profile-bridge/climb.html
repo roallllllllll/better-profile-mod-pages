@@ -7,7 +7,7 @@
 </head>
 <body>
 <script src="sitekit.js?v=9a44117edb"></script>
-<script src="matchdata.js?v=383a1ef6da"></script>
+<script src="matchdata.js?v=d12f2716e5"></script>
 <script src="chartpage.js?v=af7a67ef44"></script>
 <script>
 // Draws a ranked season as a line over its matches. Height follows rank points, so it moves within a badge too.
@@ -89,10 +89,6 @@ function rankedRow(match) {
 	return [match.start_time, match.ranked_display_badge, delta, match.match_id || 0];
 }
 
-function mmrRow(item) {
-	return item.start_time && item.rank > 0 ? [item.start_time, item.rank, 0, item.match_id || 0] : null;
-}
-
 // (2.00 task 7.12) the rank now is the one after its match, so that match's row takes its badge: the match history keeps
 // the old subrank after a loss that dropped one (/rank's answer is corrected, BPMSite.lostRank)
 function endWith(rows, badge, start) {
@@ -101,7 +97,7 @@ function endWith(rows, badge, start) {
 	return rows.slice(0, -1).concat([[end[0], badge, end[2], end[3]]]);
 }
 
-// Nothing kept: /mmr-history (small, without gains: the line runs mid-subrank), else /match-history; and the rank now
+// Nothing kept: the whole /match-history, and the rank now
 function download(account) {
 	var player = "/v1/players/" + account;
 	var current = BPMSite.askData(player + "/rank").then(function (answer) {
@@ -111,20 +107,14 @@ function download(account) {
 		return [answer.badge, match ? match.player_rank_final_flat_progress : null, match ? match.start_time : 0];
 	}).catch(function () { return null; });
 
-	function fromMatches() {
-		return BPMSite.askData(player + "/match-history").then(function (list) {
-			return { rows: collect(list, rankedRow), gains: true };
-		});
-	}
-	var line = BPMSite.askData(player + "/mmr-history").then(function (list) {
-		var rows = collect(list, mmrRow);
-		return rows.length ? { rows: rows, gains: false } : fromMatches();
-	}, fromMatches);
+	var line = BPMSite.askData(player + "/match-history").then(function (list) {
+		return collect(list, rankedRow);
+	});
 
 	return Promise.all([line, current]).then(function (both) {
-		var now = both[1], rows = both[0].rows;
-		if (both[0].gains && now) rows = endWith(rows, now[0], now[2]);
-		return { points: rows, last: both[0].gains ? now : null, now: now };
+		var now = both[1], rows = both[0];
+		if (now) rows = endWith(rows, now[0], now[2]);
+		return { points: rows, last: now, now: now };
 	});
 }
 

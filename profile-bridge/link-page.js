@@ -50,7 +50,9 @@ pvParts.search = function (ask) {
 		var accs = rows.map(function (row) { return row[0]; });
 		return BPMSite.askData("/v1/players/rank?account_ids=" + accs.join(","), "rank").then(rankFix).then(function (ranks) {
 			var badges = {};
-			(ranks || []).forEach(function (one) { badges[one.account_id] = typeof one.badge === "number" ? one.badge : 0; });
+			(ranks || []).forEach(function (one) {
+				badges[one.account_id] = one.lost ? -1 : typeof one.badge === "number" ? one.badge : 0;
+			});
 			rows.forEach(function (row) { row[2] = badges[row[0]] || 0; });
 		}).then(send, send);
 	}).catch(ask.fail);
@@ -170,7 +172,7 @@ Object.assign(MatchList.prototype, {
 	takeGameData: function () {
 		var job = this.ask.job;
 		var natives = jsonParam(job, "nat"), ids = jsonParam(job, "natid");
-		if (natives) BPMRecord.storeOwnMatches(this.acc, natives);
+		if (natives && BPMRecord.storeOwnMatches(this.acc, natives) > 0) noteFresh([this.acc]);
 		if (ids) BPMRecord.idNatives(this.acc, ids);
 		nlAdd(jsonParam(job, "nl"));
 	},
@@ -254,7 +256,7 @@ Object.assign(MatchList.prototype, {
 		["day", "sort", "dir"].forEach(function (name) { delete anyDay[name]; });
 		var days = BPMRecord.gamesPerDay(filter.day ? BPMRecord.matchPage(usable, anyDay) : selected);
 		// (the days go in messages of their own: in the summary, a long history made it longer than a page title)
-		var summary = { k: "totals", d: BPMRecord.totalsOf(counted, saved && saved.g, filter), stale: this.history.stale ? 1 : 0,
+		var summary = { k: "totals", d: BPMRecord.totalsOf(counted, saved && saved.g, filter, usable.filter(function (row) { return !row[20]; })), stale: this.history.stale ? 1 : 0,
 			total: selected.length, dcs: 1 };
 		if (stage) summary.st = stage;
 		if (this.vanilla) summary.vn = this.vanilla;
