@@ -501,9 +501,26 @@ function cfgMessage(settings) {
 	return message;
 }
 
+// (6.63) a game that holds the maps of saved data sends their stamp (mv): the same one -> the maps are left out
+// (same: 1) and the answer fits one title. A job without mv gets everything, as before
+function mapStamp(settings) {
+	var text = JSON.stringify(CFG_MAPS.map(function (name) { return settings[name] || null; })), hash = 5381;
+	for (var i = 0; i < text.length; i++) hash = (hash * 33 ^ text.charCodeAt(i)) >>> 0;
+	return hash.toString(36) + "-" + text.length.toString(36);
+}
+
 // cfg sends the kept settings; setcfg (c: JSON) keeps new ones and sends back what was kept
 jobs.cfg = function (job) {
-	job.sendSplit(cfgMessage(storedCfg()), CFG_MAPS, 1);
+	var message = cfgMessage(storedCfg()), had = job.P.get("mv");
+	if (had !== null) {
+		message.mv = mapStamp(message.d);
+		if (had === message.mv) {
+			message.d = Object.assign({}, message.d);
+			CFG_MAPS.forEach(function (name) { delete message.d[name]; });
+			message.same = 1;
+		}
+	}
+	job.sendSplit(message, CFG_MAPS, 1);
 };
 
 jobs.setcfg = function (job) {
