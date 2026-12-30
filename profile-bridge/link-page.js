@@ -25,6 +25,37 @@ jobs.pvRun = function (job) {
 	else ask.fail("part");
 };
 
+// ===== player search =====
+
+// Players whose name is like `name` (2.00 task 7.32): rows [account, name, rank badge (0 none, -1 not read), matches in
+// the last 30 days], those named exactly so first, else in deadlock-api's order. The limit of 5 recent matches is off,
+// so anyone can be found.
+var SEARCH_SHOWN = 20;
+pvParts.search = function (ask) {
+	var wanted = String(ask.P.get("name") || "").trim();
+	if (!wanted) return ask.fail("name");
+	var path = "/v1/players/steam-search?search_query=" + encodeURIComponent(wanted) + "&limit=" + SEARCH_SHOWN +
+		"&min_matches_played_last_30d=0";
+	BPMSite.askData(path).then(function (answer) {
+		var low = wanted.toLowerCase(), exact = [], others = [];
+		(Array.isArray(answer) ? answer : []).forEach(function (player) {
+			if (!player || !(player.account_id > 0)) return;
+			var name = player.personaname || "";
+			(name.trim().toLowerCase() === low ? exact : others).push(
+				[player.account_id, name, -1, player.matches_played_last_30d || 0]);
+		});
+		var rows = exact.concat(others).slice(0, SEARCH_SHOWN);
+		function send() { ask.job.sendList("found", rows, 1); }
+		if (!rows.length) return send();
+		var accs = rows.map(function (row) { return row[0]; });
+		return BPMSite.askData("/v1/players/rank?account_ids=" + accs.join(","), "rank").then(rankFix).then(function (ranks) {
+			var badges = {};
+			(ranks || []).forEach(function (one) { badges[one.account_id] = typeof one.badge === "number" ? one.badge : 0; });
+			rows.forEach(function (row) { row[2] = badges[row[0]] || 0; });
+		}).then(send, send);
+	}).catch(ask.fail);
+};
+
 function numberParam(ask, name) { return Number(ask.P.get(name)) || 0; }
 
 function sideParam(ask, name) { return ask.P.get(name) === "vs" ? "vs" : "with"; }
