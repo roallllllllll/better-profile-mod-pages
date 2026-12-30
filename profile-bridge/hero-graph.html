@@ -134,7 +134,8 @@ var BAR = 40;
 function clip(words, width) {
 	var room = Math.max(4, (width / 7.2) | 0);
 	var whole = words ? String(words) : "";
-	if (whole.length > room) whole = whole.substr(0, room - 1).concat("…");
+	// (an emoji is two characters: no half of one stays)
+	if (whole.length > room) whole = whole.substr(0, room - 1).replace(/[\uD800-\uDBFF]$/, "").concat("…");
 	return whole;
 }
 

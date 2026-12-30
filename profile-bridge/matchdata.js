@@ -32,8 +32,8 @@ var BPMRecord = (function () {
 	// A history is an array of rows, newest at the front, and each row a flat array. The object M names the positions:
 	// match id, hero, start (unix s), length (s), match mode, game mode, win, kills, deaths, assists, souls, last hits,
 	// denies, rank points gained or lost, badge, placement, demotion protection used, abandoned, known from the game alone,
-	// low priority (from deadlock-api's low_pri_pool or from the game; the match mode remains 1, unranked), and ns, the
-	// game's Not Scored (present only on rows that mergeOwnMatches handled).
+	// low priority (from deadlock-api's low_pri_pool or from the game; the match mode remains 1, unranked), and ns, Not
+	// Scored (only present when it is, or on the game's own rows): from deadlock-api's player_match_outcome or the game.
 	// In the code m is a row of this kind. gameRow is what the game sends (natives, further down): match id, hero, start,
 	// length, mode, game mode, win, souls.
 	var MATCH_FIELDS = {};
@@ -47,6 +47,9 @@ var BPMRecord = (function () {
 	var COPIED = [["t", "start_time"], ["dur", "match_duration_s"], ["mode", "match_mode"], ["gmode", "game_mode"],
 		["k", "player_kills"], ["d", "player_deaths"], ["a", "player_assists"], ["nw", "net_worth"], ["lh", "last_hits"],
 		["dn", "denies"], ["badge", "ranked_display_badge"], ["cal", "ranked_calibration_match"]];
+	// deadlock-api's player_match_outcome for a match that doesn't count for this player (2.00 task 6.53): mostly a loss
+	// with a teammate who left. Filled for matches from about August 2026; older ones say 0, only the game's list knows them
+	var NOT_SCORED = 5;
 	function apiRow(match) {
 		var cells = [match.match_id, match.hero_id];
 		COPIED.forEach(function (column) { cells[MATCH_FIELDS[column[0]]] = match[column[1]] || 0; });
@@ -56,6 +59,10 @@ var BPMRecord = (function () {
 		cells[MATCH_FIELDS.left] = Number(match.abandoned_time_s > 0);
 		cells[MATCH_FIELDS.nat] = 0;
 		cells[MATCH_FIELDS.lp] = Number(Boolean(match.low_pri_pool));
+		if (match.player_match_outcome === NOT_SCORED) {
+			cells[MATCH_FIELDS.ns] = 1;
+			cells[MATCH_FIELDS.win] = 0;
+		}
 		return cells;
 	}
 	function newestFirst(a, b) { return b[MATCH_FIELDS.t] - a[MATCH_FIELDS.t]; }
@@ -390,10 +397,13 @@ var BPMRecord = (function () {
 	}
 
 	// ---------- the game's matches in a history ----------
+	// the rows without the Not Scored ones
+	function scoredOnly(list) {
+		return list.filter(function (m) { return !m[MATCH_FIELDS.ns]; });
+	}
 	// The game's rows that say Not Scored (win 2), laid on deadlock-api's rows of the same matches: the same id, or a
-	// start within 2 min and a length within 3 s. With ns those rows are marked (copies: M.ns 1, no win), without it
-	// they are left out.
-	function applyNotScored(gameRows, list, ns) {
+	// start within 2 min and a length within 3 s: those rows are marked (copies: M.ns 1, no win).
+	function applyNotScored(gameRows, list) {
 		var byId = new Map();
 		list.forEach(function (m) { byId.set(m[MATCH_FIELDS.id], m); });
 		var struck = new Set();
@@ -410,7 +420,6 @@ var BPMRecord = (function () {
 			if (row && !row[MATCH_FIELDS.nat]) struck.add(row[MATCH_FIELDS.id]);
 		});
 		if (!struck.size) return list;
-		if (!ns) return list.filter(function (m) { return !struck.has(m[MATCH_FIELDS.id]); });
 		return list.map(function (m) {
 			if (!struck.has(m[MATCH_FIELDS.id])) return m;
 			var marked = m.slice();
@@ -467,10 +476,10 @@ var BPMRecord = (function () {
 	// calls Not Scored is Not Scored too.
 	function mergeOwnMatches(acc, list, ns) {
 		var all = ownMatches(acc);
-		if (!all.length) return list;
-		var merged = applyNotScored(all, list, ns);
+		if (!all.length) return ns ? list : scoredOnly(list);
+		// (merged holds deadlock-api's Not Scored rows until the end, or the game's row of such a match would come in again)
+		var merged = applyNotScored(all, list);
 		var wanted = ns ? all : all.filter(function (gameRow) { return gameRow[6] !== 2; });
-		if (!wanted.length) return merged;
 		var held = new Map(), starts = new HeroStarts(), added = [];
 		merged.forEach(function (m) {
 			held.set(m[MATCH_FIELDS.id], m);
@@ -490,7 +499,8 @@ var BPMRecord = (function () {
 			starts.add(hero, start, length);
 			added.push(gameOnlyRow(gameRow));
 		});
-		return added.length ? merged.concat(added).sort(newestFirst) : merged;
+		var whole = added.length ? merged.concat(added).sort(newestFirst) : merged;
+		return ns ? whole : scoredOnly(whole);
 	}
 
 	// ---------- which matches ----------
@@ -836,8 +846,8 @@ var BPMRecord = (function () {
 			// wins ([1], [2], so not in win %), K/D/A or the best games)
 			if (m[MATCH_FIELDS.ns]) {
 				// (1.88, user 2026-12-10: the Not Scored ones Played counts (played(): over 2 min, any mode but bots) count in
-				// their card's games; 1.84-1.87 Street Brawl only)
-				if (modes[code] && played(m)) modes[code][7]++;
+				// their card's games; 1.84-1.87 Street Brawl only), and in all games, or the cards add up to more than those
+				if (modes[code] && played(m)) { modes[code][7]++; all++; }
 				return;
 			}
 			all++;
@@ -1102,7 +1112,7 @@ var BPMRecord = (function () {
 	function heroPoints(list, season) {
 		var range = seasonRange(season), out = {};
 		list.forEach(function (m) {
-			if (m[MATCH_FIELDS.mode] !== 4 || m[MATCH_FIELDS.nat] || typeof m[MATCH_FIELDS.delta] !== "number") return;
+			if (m[MATCH_FIELDS.mode] !== 4 || m[MATCH_FIELDS.nat] || m[MATCH_FIELDS.ns] || typeof m[MATCH_FIELDS.delta] !== "number") return;
 			if (range && (m[MATCH_FIELDS.t] < range[0] || (range[1] && m[MATCH_FIELDS.t] >= range[1]))) return;
 			var entry = out[m[MATCH_FIELDS.hero]] || (out[m[MATCH_FIELDS.hero]] = [0, 0]);
 			entry[0] += m[MATCH_FIELDS.delta]; entry[1]++;
@@ -1512,7 +1522,7 @@ var BPMRecord = (function () {
 	function itemsFromBuilds(acc, hero) {
 		return matchLog(acc, false).then(function (hist) {
 			var sel = hist.d.filter(function (m) {
-				return countedMatches(m) && !m[MATCH_FIELDS.nat] && m[MATCH_FIELDS.id] > 0 && (!hero || m[MATCH_FIELDS.hero] === hero);
+				return countedMatches(m) && !m[MATCH_FIELDS.nat] && !m[MATCH_FIELDS.ns] && m[MATCH_FIELDS.id] > 0 && (!hero || m[MATCH_FIELDS.hero] === hero);
 			}).slice(0, ITEM_RECENT);
 			var ids = sel.map(function (m) { return m[MATCH_FIELDS.id]; }), chain = Promise.resolve(), got = {}, failed = null;
 			for (var i = 0; i < ids.length; i += 20) (function (part) {
@@ -1858,11 +1868,12 @@ var BPMRecord = (function () {
 		return statsByHero(acc, "all", "").then(function (rows) {
 			var picked = hero ? rows.filter(function (one) { return one[0] === hero; }) : rows;
 			var totals = TOTAL_COLUMNS.map(function (at) { return sumColumn(picked, at); });
-			var normal = (list || []).filter(function (m) {
+			var known = (list || []).filter(function (m) {
 				return !m[MATCH_FIELDS.nat] && countedMatches(m) && (!hero || m[MATCH_FIELDS.hero] === hero);
-			});
+			}), normal = scoredOnly(known);
 			var out = { t: totals, h: rows.map(function (one) { return [one[0], one[1]]; }) };
-			if (normal.length > totals[0]) {
+			// (hero-stats can count Not Scored games as losses (unverified): with any of them the history's numbers win once it has as many games)
+			if (known.length > totals[0] || (known.length === totals[0] && normal.length < known.length)) {
 				out.hn = [totals[0], totals[10]];
 				TOTALS_FROM_HISTORY.forEach(function (from) {
 					var name = from[1];
@@ -2547,9 +2558,16 @@ var BPMRecord = (function () {
 			var kept = both[0], mh = both[1].d, startOf = {}, byId = {};
 			var est = kept.est, partyAccs = kept.a || [], partyGames = kept.p || [];
 			// (copies: the merge below replaces rows, never edits the kept ones)
-			var list = kept.r.map(function (row) { return [row[0], row[1], row[2], (row[3] || []).slice()]; });
+			// (Not Scored games count nowhere here, as in the header: deadlock-api's list has them, as losses)
+			var unscored = new Set(mh.filter(function (m) { return m[MATCH_FIELDS.ns]; }).map(function (m) { return m[MATCH_FIELDS.id]; }));
+			var list = kept.r.map(function (row) {
+				var ids = (row[3] || []).filter(function (id) { return !unscored.has(Number(id)); });
+				var games = row[1] - ((row[3] || []).length - ids.length);
+				return [row[0], games, Math.min(row[2], games), ids];
+			}).filter(function (row) { return row[1] > 0; }).sort(function (a, b) { return b[1] - a[1]; });
 			// (build 160: the game-only matches with a read scoreboard and teams join the history here)
 			var sbx = sbGames(acc, mh, sb);
+			mh = scoredOnly(mh);
 			if (sbx.length) mh = mh.concat(sbx.map(function (entry) { return entry[0]; })).sort(function (a, b) {
 				return b[MATCH_FIELDS.t] - a[MATCH_FIELDS.t];
 			});
@@ -2857,7 +2875,7 @@ var BPMRecord = (function () {
 		return matchLog(acc, false).then(function (hist) {
 			var mine = {};
 			hist.d.forEach(function (m) {
-				if (!range || (m[MATCH_FIELDS.t] >= range[0] && (!range[1] || m[MATCH_FIELDS.t] < range[1]))) mine[m[MATCH_FIELDS.id]] = m[MATCH_FIELDS.win];
+				if (!m[MATCH_FIELDS.ns] && (!range || (m[MATCH_FIELDS.t] >= range[0] && (!range[1] || m[MATCH_FIELDS.t] < range[1])))) mine[m[MATCH_FIELDS.id]] = m[MATCH_FIELDS.win];
 			});
 			var out = {}, queue = mates.slice();
 			function one(mate) {

@@ -209,8 +209,9 @@ Object.assign(MatchList.prototype, {
 			if (found) list.filter.ids = found;
 			return BPMRecord.matchLog(list.acc, ask.P.get("wait") === "1");
 		}).catch(function (error) {
-			// (deadlock-api out of reach: the history is the game's own matches alone)
-			if (!list.noNatives && BPMRecord.ownMatches(list.acc).length) return { d: [], stale: false, failed: true, natOnly: true };
+			// (deadlock-api out of reach: the history is the game's own matches alone; not without the ids of a mate's matches,
+			// or all of them would pass for matches with that player)
+			if (!list.noNatives && (!mate || list.filter.ids) && BPMRecord.ownMatches(list.acc).length) return { d: [], stale: false, failed: true, natOnly: true };
 			throw error;
 		});
 	},

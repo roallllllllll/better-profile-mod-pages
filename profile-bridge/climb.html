@@ -7,7 +7,7 @@
 </head>
 <body>
 <script src="sitekit.js?v=9a44117edb"></script>
-<script src="matchdata.js?v=e7ea8ef9ee"></script>
+<script src="matchdata.js?v=90450fce79"></script>
 <script src="chartpage.js?v=af7a67ef44"></script>
 <script>
 // Draws a ranked season as a line over its matches. Height follows rank points, so it moves within a badge too.
@@ -84,7 +84,8 @@ function collect(list, convert) {
 }
 
 function rankedRow(match) {
-	if (match.match_mode != 4 || !match.start_time || !(match.ranked_display_badge > 0)) return null;
+	// (outcome 5: Not Scored, left out of the mod's rows too)
+	if (match.match_mode != 4 || !match.start_time || !(match.ranked_display_badge > 0) || match.player_match_outcome === 5) return null;
 	var delta = typeof match.ranked_delta === "number" ? match.ranked_delta : 0;
 	return [match.start_time, match.ranked_display_badge, delta, match.match_id || 0];
 }

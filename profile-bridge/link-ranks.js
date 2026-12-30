@@ -1018,7 +1018,8 @@ Object.assign(Profile.prototype, {
 	},
 
 	takeHistory: function (rows) {
-		var M = BPMRecord.MATCH_FIELDS, played = rows.filter(function (row) { return BPMRecord.countedMatches(row); });
+		var M = BPMRecord.MATCH_FIELDS, scored = rows.filter(function (row) { return !row[M.ns]; });
+		var played = scored.filter(function (row) { return BPMRecord.countedMatches(row); });
 		// when the earliest match that deadlock-api has for this player began
 		var starts = rows.map(function (row) { return row[M.t]; }).filter(function (t) { return t > 0; });
 		if (starts.length) this.publish("f", starts.reduce(function (a, b) { return Math.min(a, b); }));
@@ -1032,9 +1033,9 @@ Object.assign(Profile.prototype, {
 		[["u", 1], ["r", 4]].forEach(function (pair) {
 			profile.publish(pair[0], record(played.filter(function (row) { return row[M.mode] === pair[1]; })));
 		});
-		this.publish("fc", BPMRecord.fastClimb(rows) ? 1 : 0);
+		this.publish("fc", BPMRecord.fastClimb(scored) ? 1 : 0);
 		this.publish("st", streakRows(this.acc, rows));
-		var points = rankPoints(rows);
+		var points = rankPoints(scored);
 		storeHistory(this.acc, points);
 		this.give("h", points.length);
 		var best = peak(points);
