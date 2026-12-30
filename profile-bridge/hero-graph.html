@@ -81,13 +81,18 @@ function mateStats(account) {
 	});
 }
 
-// rows [account, games, wins, Steam name or "", avatar url or ""]; no list when its stats can't be had
-function mateRows(account) {
+// rows [account, games, wins, Steam name or "", avatar url or ""]; no list when its stats can't be had.
+// failed(): called when a request failed
+function mateRows(account, failed) {
+	function nothing() {
+		failed();
+		return [];
+	}
 	return mateStats(account).then(function (answer) {
 		var chosen = busiest((answer || []).filter(function (entry) { return entry.mate_id; }));
 		if (!chosen.length) return [];
 		var ids = chosen.map(function (entry) { return entry.mate_id; });
-		return BPMSite.askData("/v1/players/steam?account_ids=" + ids.join(",")).catch(function () { return []; }).then(function (steam) {
+		return BPMSite.askData("/v1/players/steam?account_ids=" + ids.join(",")).catch(nothing).then(function (steam) {
 			var profiles = new Map((steam || []).map(function (profile) { return [profile.account_id, profile]; }));
 			return chosen.map(function (met) {
 				var found = profiles.get(met.mate_id);
@@ -95,17 +100,19 @@ function mateRows(account) {
 				return [met.mate_id, met.matches_played, met.wins || 0].concat(face);
 			});
 		});
-	}).catch(function () { return []; });
+	}).catch(nothing);
 }
 
-// { heroes, mates }, saved for half an hour
+// { heroes, mates }, saved for half an hour when every request was answered
 function lists(account) {
 	var key = "bpm_hp2_" + account;
 	var saved = BPMSite.recallEntry(key, HOUR / 2);
 	if (saved) return Promise.resolve(saved.d);
-	return Promise.all([heroRows(account), mateRows(account)]).then(function (both) {
-		return { heroes: both[0], mates: both[1] };
-	}).then(keeping(key, "d"));
+	var whole = true;
+	return Promise.all([heroRows(account), mateRows(account, function () { whole = false; })]).then(function (both) {
+		var data = { heroes: both[0], mates: both[1] };
+		return whole ? keeping(key, "d")(data) : data;
+	});
 }
 
 // (2.00 task 6.26) Steam's name, else the one the mod's other pages kept (matchdata.js, "bpm_pv_names"), else "Unknown".

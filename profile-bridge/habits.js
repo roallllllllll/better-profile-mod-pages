@@ -81,7 +81,8 @@ var BPMHabits = (function () {
 			if (copy) saving.stale++;
 		}
 		function keep(answer) {
-			BPMSite.rememberEntry(key, { d: answer });
+			// (without its curve it is asked again next time)
+			if (!answer.cut) BPMSite.rememberEntry(key, { d: answer });
 			return answer;
 		}
 		function older(reason) {
@@ -109,12 +110,16 @@ var BPMHabits = (function () {
 		return analytics("player-performance-curve?resolution=0&", whose, from, to).then(trimCurve);
 	}
 
-	// one player's { m: metrics, c: curve }; without a curve only Early impact stays empty
+	// one player's { m: metrics, c: curve }; without a curve only Early impact stays empty (cut: its request failed)
 	function span(account, from, to) {
 		var whose = "account_ids=" + account + "&";
-		var timeline = curve(whose, from, to).catch(function () { return []; });
+		var cut = false;
+		var timeline = curve(whose, from, to).catch(function () {
+			cut = true;
+			return [];
+		});
 		return Promise.all([metrics(whose, from, to), timeline]).then(function (both) {
-			return { m: both[0], c: both[1] };
+			return cut ? { m: both[0], c: both[1], cut: 1 } : { m: both[0], c: both[1] };
 		});
 	}
 
@@ -160,7 +165,7 @@ var BPMHabits = (function () {
 	function recent(account) {
 		return remember("bpm_ps_" + account, FOR_ONE, function () {
 			return span(account, since()).then(function (stats) {
-				return played(stats.m) ? { m: stats.m, c: stats.c, all: 0 } : allTime(account);
+				return played(stats.m) ? Object.assign({}, stats, { all: 0 }) : allTime(account);
 			});
 		});
 	}

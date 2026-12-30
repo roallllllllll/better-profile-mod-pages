@@ -603,7 +603,8 @@ var BPMRecord = (function () {
 		var stats = key in SORT_STAT ? matchStats(acc, sel.map(function (m) { return m[MATCH_FIELDS.id]; })) : null;
 		function val(m) {
 			if (stats) { var stat = stats[m[MATCH_FIELDS.id]]; return stat ? stat[SORT_STAT[key]] : null; }
-			if (m[MATCH_FIELDS.nat] && (key === "k" || key === "d" || key === "a")) return null;
+			// (M.nat 2, withKda: a game match with its K/D/A read)
+			if (m[MATCH_FIELDS.nat] === 1 && (key === "k" || key === "d" || key === "a")) return null;
 			return m[SORT_COL[key]];
 		}
 		return sel.map(function (m, i) { return [m, val(m), i]; }).sort(function (x, y) {
@@ -612,16 +613,18 @@ var BPMRecord = (function () {
 		}).map(function (entry) { return entry[0]; });
 	}
 	// damage / healing sorts: the details of (up to SORT_FETCH of) the matches that lack them are looked up, 20 at a time,
-	// so the next look has them (kept a week like the rest)
+	// so the next look has them (kept a week like the rest). Those deadlock-api had nothing for wait out their pause
+	// (statDue; strict: also when it knows none of the 20), or 60 of them would keep the rest from ever being asked
 	var SORT_FETCH = 60;
 	function fillStats(acc, sel) {
-		var stats = matchStats(acc, sel.map(function (m) { return m[MATCH_FIELDS.id]; }));
+		var stats = matchStats(acc, sel.map(function (m) { return m[MATCH_FIELDS.id]; })), tries = keptTries();
 		var miss = sel.filter(function (m) {
-			return m[MATCH_FIELDS.id] > 0 && !stats[m[MATCH_FIELDS.id]];
+			var id = m[MATCH_FIELDS.id];
+			return id > 0 && !stats[id] && statDue(tries, acc + ":" + id);
 		}).slice(0, SORT_FETCH).map(function (m) { return m[MATCH_FIELDS.id]; });
 		var chain = Promise.resolve();
 		for (var i = 0; i < miss.length; i += 20) (function (ids) {
-			chain = chain.then(function () { return itemBuilds(acc, ids).catch(function () { }); });
+			chain = chain.then(function () { return itemBuilds(acc, ids, true).catch(function () { }); });
 		})(miss.slice(i, i + 20));
 		return chain;
 	}
@@ -1069,7 +1072,11 @@ var BPMRecord = (function () {
 			"&extra_player_columns=" + REC_KINDS.map(function (kind) { return kind[1]; }).join(",") + "&limit=" + REC_PAGE +
 			"&min_unix_timestamp=" + (all ? 0 : Math.floor(store.seen / 1000) - REC_OVERLAP);
 		function page(below, left) {
-			return api(base + (below ? "&max_match_id=" + (below - 1) : "")).then(function (list) {
+			return api(base + (below ? "&max_match_id=" + (below - 1) : "")).catch(function (err) {
+				// (404 "No matches found": none newer / older than the ones read. With nothing kept it stays a failure: a
+				// player deadlock-api is only starting to read is asked again soon)
+				return /HTTP 404/.test(String(err)) && Object.keys(store.h).length ? [] : Promise.reject(err);
+			}).then(function (list) {
 				list = list || [];
 				var low = recordsMerge(store, list), more = list.length >= REC_PAGE && low > 0;
 				if (all) store.cur = more ? low : 0;
@@ -2257,9 +2264,14 @@ var BPMRecord = (function () {
 		rows.forEach(function (row) { if (((profiles[row[0]] || {}).f || []).indexOf(myId) >= 0) friends[row[0]] = 1; });
 		if (fresh) {
 			var keep = {}, before = (BPMSite.recallEntry(FRIENDS_KEY + acc, 365 * DAYMS) || {}).m || {};
-			// (mates not in this list keep their old mark; the ones in it get the answer's)
+			// (mates not in this list, or whose part of the answer failed (steamProfiles), keep their old mark; the others
+			// get the answer's)
 			var inList = {};
-			rows.forEach(function (row) { inList[row[0]] = 1; });
+			rows.forEach(function (row) {
+				var profile = profiles[row[0]];
+				if (profile && !profile.old) inList[row[0]] = 1;
+				else if (before[row[0]]) friends[row[0]] = 1;
+			});
 			Object.keys(before).forEach(function (id) { if (!inList[id]) keep[id] = 1; });
 			Object.keys(friends).forEach(function (id) { keep[id] = 1; });
 			BPMSite.rememberEntry(FRIENDS_KEY + acc, { m: keep });
@@ -2675,7 +2687,7 @@ var BPMRecord = (function () {
 				if (sb) {
 					var estimate = kdaRates(mh);
 					sbx.left.forEach(function (m) {
-						if (!inRange(m[MATCH_FIELDS.t], seasonSpan)) return;
+						if (!inRange(m[MATCH_FIELDS.t], seasonSpan) || (mode && !modeOk(m, mode))) return;
 						var numbers = estimate(m);
 						addGame(alone, m, numbers);
 						addGame(guessed, m, numbers);

@@ -29,7 +29,12 @@ function store(acc, entry) {
 
 // [badge (tier * 10 + subrank, 0 = no rank), time looked up, 1 when from an earlier season, ranked win streak, start of
 // the match the streak ends with (0 unknown)]. Entries without the flag were kept before seasons were known.
-function storedBadge(acc) { return Kept.young(BADGE_PREFIX + acc, PLAYER_KEEP_MS, 1); }
+// One whose match is from before the current season is an earlier season's, whatever the flag said when it was kept
+function storedBadge(acc) {
+	var entry = Kept.young(BADGE_PREFIX + acc, PLAYER_KEEP_MS, 1);
+	if (entry && entry[4] > 0 && entry[4] < currentSeason().start) entry[2] = 1;
+	return entry;
+}
 
 function storeBadge(acc, badge, old, streak, since) {
 	Kept.save(BADGE_PREFIX + acc, [badge, Date.now(), old ? 1 : 0, streak || 0, since || 0]);
@@ -560,9 +565,11 @@ jobs.results = function (job) {
 			known >= 2 && known * 2 >= kept.a.length;
 	})[0];
 	if (!match || !(id > 0) || !(start * 1000 > Date.now() - KIND_KEEP_MS)) return job.send({ k: "res", n: 0 }, 1);
-	var accs = Object.keys(won), modes = MODES_OF_KIND[match.k];
+	// (k: the type the post-game page itself names, from builds that read it)
+	var said = job.P.get("k") || "", kind = Object.prototype.hasOwnProperty.call(MODES_OF_KIND, said) ? said : match.k;
+	var accs = Object.keys(won), modes = MODES_OF_KIND[kind];
 	noteFresh(accs.filter(function (acc) { return storeResults(acc, [[id, start, modes[0], modes[1], won[acc]]]); }));
-	job.send({ k: "res", n: accs.length, t: match.k }, 1);
+	job.send({ k: "res", n: accs.length, t: kind }, 1);
 };
 
 // ===== leaderboard =====
@@ -570,7 +577,7 @@ jobs.results = function (job) {
 // (possible_account_ids), matched by name, so a listed account can be someone else's: a place is taken only when the
 // player's rank points of that season are within LB_FIT of the mean of the entries next to it (the nearest above and
 // below that can only be one account). Up to place LB_TOP the points may be any amount above them, and LB_TOP_FIT below.
-// The player's region is the one they played most in lately (/region, kept a week). The place is looked for in the
+// The player's region is the one they played most in lately (/region, kept a week, an unknown one a day). The place is looked for in the
 // current season's board, else in the one before. The answer per player is kept an hour: [place, region, season number],
 // or null (never after a failed request).
 
@@ -592,10 +599,10 @@ function boardRegion(server) {
 	return Object.keys(REGIONS).find(function (region) { return REGIONS[region].test(name); }) || "";
 }
 
-// the value kept under key, else what load() gives, kept then
-function remembered(key, ttl, load) {
+// the value kept under key, else what load() gives, kept then; emptyTtl: how long an empty value counts (ttl)
+function remembered(key, ttl, load, emptyTtl) {
 	var kept = Kept.young(key, ttl);
-	if (kept) return Promise.resolve(kept.v);
+	if (kept && (kept.v || !emptyTtl || Date.now() - kept.at < emptyTtl)) return Promise.resolve(kept.v);
 	return load().then(function (value) {
 		Kept.save(key, { at: Date.now(), v: value });
 		return value;
@@ -699,7 +706,7 @@ function leaderboardPlace(acc) {
 			return BPMSite.askData("/v1/players/" + acc + "/region", "region").then(function (answer) {
 				return boardRegion(answer && answer.region);
 			});
-		}).then(function (region) { return findPlace(region, Number(acc)); });
+		}, DAY_MS).then(function (region) { return findPlace(region, Number(acc)); });
 	});
 }
 
@@ -806,7 +813,10 @@ function streakType(row) {
 function streakRows(acc, all) {
 	var M = BPMRecord.MATCH_FIELDS;
 	var rows = BPMRecord.mergeOwnMatches(acc, all).slice();
-	newResults(acc, rows.map(function (row) { return { id: row[M.id], start: row[M.t] }; })).forEach(function (one) {
+	// (the Not Scored ones, missing in rows, are no news either)
+	var have = all.map(function (row) { return { id: row[M.id], start: row[M.t] }; })
+		.concat(BPMRecord.ownMatches(acc).map(function (row) { return { id: row[0], start: row[2] }; }));
+	newResults(acc, have).forEach(function (one) {
 		var row = [];
 		row[M.id] = one[0];
 		row[M.t] = one[1];
@@ -874,7 +884,8 @@ function rankProgress(answer) {
 
 // the same without the newest match's rank data: the last known badge, no points
 function pendingProgress(answer) {
-	var start = answer.last_match && answer.last_match.start_time;
+	// (an earlier season's badge: that season, not the pending match's)
+	var start = answer.keptOld ? answer.keptSince : answer.last_match && answer.last_match.start_time;
 	return [answer.badge, null, null, null, answer.keptOld ? 1 : 0, start ? BPMSite.seasonOfTime(start).n : 0,
 		answer.keptOld ? 0 : answer.keptStreak];
 }
@@ -921,6 +932,11 @@ Object.assign(Profile.prototype, {
 		if (badge && badge[4] > since) {
 			streak = badge[3] || 0;
 			since = badge[4];
+		}
+		// (kept in an earlier season)
+		if (!g[4] && since > 0 && since < currentSeason().start) {
+			g[4] = 1;
+			g[6] = 0;
 		}
 		if (!g[4] && g.length > 6) g[6] = gameStreak(this.acc, streak, since);
 		// (2.00 task 7.13) the rank calculation counts from the match at g[7] on: it needs the streak at that match too

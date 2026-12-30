@@ -57,14 +57,14 @@ var SB_KEY = "bpm_pv_sb", SB_MAX = 300;
 
 function sbKept() { return keptMap(SB_KEY, 365 * DAY_MS); }
 
-// a newer save of a match over the kept one; the items [8] and the team [9] of an earlier save stay
+// a newer save of a match over the kept one; the items [8], the team [9] and the award [10] of an earlier save stay
 function mergeBoard(before, board) {
 	var old = before || { p: {} };
 	var players = Object.assign({}, old.p);
 	Object.keys(board.p).forEach(function (account) {
 		var row = board.p[account], had = players[account];
 		if (!Array.isArray(row)) return;
-		var lost = had ? [8, 9].filter(function (field) { return !row[field] && had[field]; }) : [];
+		var lost = had ? [8, 9, 10].filter(function (field) { return !row[field] && had[field]; }) : [];
 		if (lost.length) row = row.slice();
 		lost.forEach(function (field) { row[field] = had[field]; });
 		players[account] = row;
@@ -121,11 +121,13 @@ pvParts.sbm = function (ask) {
 	});
 	var kept = Object.keys(rows).length;
 
-	function answer(api, part) {
+	// match: deadlock-api's, for the length and start the kept one lacks
+	function answer(api, part, match) {
 		var n = Object.keys(rows).length;
 		if (n) ask.job.sendMap("sbp", rows, 0);
-		var about = board || {};
-		var end = { k: "end", n: n, api: api, dur: about.dur || 0, t: about.t || 0, st: about.st || 0 };
+		var about = board || {}, info = match || {};
+		var end = { k: "end", n: n, api: api, dur: about.dur || info.duration_s || 0, t: about.t || 0,
+			st: about.st || utcSeconds(info.start_time) };
 		if (part) end.part = 1;
 		ask.job.send(end, 1);
 	}
@@ -133,8 +135,8 @@ pvParts.sbm = function (ask) {
 	if (!(Number(id) > 0) || !isNumber(id) || (kept > 1 && rows[ask.acc])) return answer(0);
 	var query = "/v1/matches/metadata?match_ids=" + id + "&include_info=true&include_player_info=true&include_player_stats=true";
 	BPMSite.askData(query, "pv:/v1/matches/metadata").then(function (list) {
-		var added = addPlayers(rows, ((list || [])[0] || {}).players || []);
-		answer(added || kept < 2 ? 1 : 0);
+		var match = (list || [])[0] || {}, added = addPlayers(rows, match.players || []);
+		answer(added || kept < 2 ? 1 : 0, 0, match);
 	}).catch(function (error) {
 		// (with rows of its own the drawer gets those; part: the player's own is still missing, the game asks again later)
 		if (kept > 1) return answer(0, !rows[ask.acc]);
@@ -142,6 +144,11 @@ pvParts.sbm = function (ask) {
 		ask.fail(error);
 	});
 };
+
+// deadlock-api's match details give the start as "2026-12-04 18:30:00", UTC -> unix s, 0 for none
+function utcSeconds(text) {
+	return Date.parse(String(text || "").replace(" ", "T") + "Z") / 1000 || 0;
+}
 
 // adds deadlock-api's players that rows lacks; returns how many
 function addPlayers(rows, players) {

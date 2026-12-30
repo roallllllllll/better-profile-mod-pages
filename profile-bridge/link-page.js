@@ -248,7 +248,9 @@ Object.assign(MatchList.prototype, {
 		// (1.81: the rows may hold the game's Not Scored matches (row [20]): listed (gray), counted nowhere else)
 		var counted = rows.filter(function (row) { return !row[20]; });
 		var usable = filter.van ? BPMRecord.withKda(rows, kdaFor(acc, this.gameKda)) : rows;
-		var selected = BPMRecord.sortMatches(acc, BPMRecord.matchPage(usable, filter), filter);
+		// (sorted by K/D/A: the game's matches whose K/D/A was read have their place on every filter)
+		var ranked = !filter.van && /^[kda]$/.test(filter.sort) ? BPMRecord.withKda(rows, kdaFor(acc, this.gameKda)) : usable;
+		var selected = BPMRecord.sortMatches(acc, BPMRecord.matchPage(ranked, filter), filter);
 		var streaks = BPMRecord.winRuns(counted), saved = stored(acc);
 		if (/^(hdmg|odmg|heal)$/.test(filter.sort)) BPMRecord.fillStats(acc, selected);
 		// (calendar days count every day that has a match passing the other filters)
