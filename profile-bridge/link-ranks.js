@@ -171,10 +171,11 @@ function freshPlayers() {
 	var kept = Kept.young(FRESH_KEY, DAY_MS);
 	return (kept && kept.m) || {};
 }
-function noteFresh(accs) {
+// (at: the time to note instead of now; a later one already noted stays)
+function noteFresh(accs, at) {
 	if (!accs.length) return;
 	var now = Date.now(), all = freshPlayers(), out = {};
-	accs.forEach(function (acc) { all[acc] = now; });
+	accs.forEach(function (acc) { all[acc] = Math.max(all[acc] || 0, at || now); });
 	Object.keys(all).sort(function (a, b) { return all[b] - all[a]; }).slice(0, FRESH_MOST).forEach(function (acc) { out[acc] = all[acc]; });
 	Kept.save(FRESH_KEY, { at: now, m: out });
 }
@@ -1064,5 +1065,7 @@ Object.assign(Profile.prototype, {
 
 jobs.profile = function (job) {
 	storeResults(job.P.get("acc"), jsonParam(job, "res"));
+	// a profile or card shows this player: the other screens' lists load it too
+	if (Number(job.P.get("seen")) > 0) noteFresh([job.P.get("acc")], Number(job.P.get("seen")));
 	new Profile(job).run();
 };
