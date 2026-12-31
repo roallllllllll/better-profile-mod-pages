@@ -436,7 +436,7 @@ function fromMatches(ask, of) {
 // (all seasons, all modes: the death model for the Vanilla Stats KDA goes first, kind "dm": matchdata.js deathModel.
 // Build 151: the game-only matches with the K/D/A the mod read (kept here, plus kda: the game's newest) count with their
 // real deaths. 2.00 task 6.9: in parts when it is longer than a page title)
-function withDeathModel(ask, rows) {
+function withDeathModel(ask, rows, shown) {
 	var given = jsonParam(ask.job, "kda");
 	if (given) {
 		var add = {};
@@ -447,24 +447,27 @@ function withDeathModel(ask, rows) {
 		return BPMRecord.deathModel(BPMRecord.withKda(BPMRecord.mergeOwnMatches(ask.acc, matches, 1), kdaFor(ask.acc)), rows);
 	}).then(function (model) {
 		if (model) ask.job.sendSplit({ k: "dm", d: model }, ["h"], 0);
-		sendHeroes(ask, rows);
+		sendHeroes(ask, shown);
 	});
 }
 
 // (Ranked: each hero's rank points won / lost go first, kind "rp": { hero: [points, games] })
-function withRankPoints(ask, rows, season) {
-	return fromMatches(ask, function (matches) { return BPMRecord.heroPoints(matches, season); }).then(function (points) {
-		if (points) ask.job.send({ k: "rp", d: points }, 0);
-		sendHeroes(ask, rows);
-	});
+function withRankPoints(ask, rows, season, matches) {
+	var points = matches && BPMRecord.heroPoints(matches, season);
+	if (points) ask.job.send({ k: "rp", d: points }, 0);
+	sendHeroes(ask, rows);
 }
 
 pvParts.heroes = function (ask) {
 	var season = ask.P.get("season") || "all", mode = ask.P.get("mode") || "";
 	BPMRecord.statsByHero(ask.acc, season, mode).then(function (rows) {
-		if (!mode && season === "all") return withDeathModel(ask, rows);
-		if (mode === "ranked") return withRankPoints(ask, rows, season);
-		sendHeroes(ask, rows);
+		return fromMatches(ask, function (matches) { return matches; }).then(function (matches) {
+			// (2.00 task 6.61: what is shown leaves out the Not Scored matches; the death model keeps hero-stats' rows)
+			var shown = matches ? BPMRecord.scoredHeroes(ask.acc, rows, matches, season, mode) : rows;
+			if (!mode && season === "all") return withDeathModel(ask, rows, shown);
+			if (mode === "ranked") return withRankPoints(ask, shown, season, matches);
+			sendHeroes(ask, shown);
+		});
 	}, ask.fail);
 };
 

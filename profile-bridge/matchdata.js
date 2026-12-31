@@ -1837,6 +1837,33 @@ var BPMRecord = (function () {
 		});
 	}
 
+	// The Heroes tab's rows without the Not Scored matches (2.00 task 6.61): hero-stats can count them as losses
+	// (unverified). rows: statsByHero's; history: deadlock-api's matches. A hero with such a match, and at least as many
+	// matches in the history as hero-stats has, gets games, wins, k, d, a, souls a game and time from the history, as the
+	// Stats tab does; damage a game stays hero-stats' (the history has none). Other heroes stay as they are
+	function scoredHeroes(acc, rows, history, season, mode) {
+		var range = seasonRange(season), known = {};
+		mergeOwnMatches(acc, history || [], 1).forEach(function (m) {
+			var how = m[MATCH_FIELDS.mode];
+			if (m[MATCH_FIELDS.nat] || !countedMatches(m) || !inRange(m[MATCH_FIELDS.t], range)) return;
+			if (mode && (mode === "ranked") !== (how === 4 || how === 8)) return;
+			(known[m[MATCH_FIELDS.hero]] || (known[m[MATCH_FIELDS.hero]] = [])).push(m);
+		});
+		return rows.map(function (row) {
+			var all = known[row[0]] || [], normal = scoredOnly(all);
+			if (normal.length === all.length || all.length < row[1]) return row;
+			var out = row.slice(), games = normal.length;
+			out[1] = games;
+			out[2] = normal.filter(function (m) { return m[MATCH_FIELDS.win]; }).length;
+			out[3] = sumColumn(normal, MATCH_FIELDS.k);
+			out[4] = sumColumn(normal, MATCH_FIELDS.d);
+			out[5] = sumColumn(normal, MATCH_FIELDS.a);
+			out[6] = games ? Math.round(sumColumn(normal, MATCH_FIELDS.nw) / games) : 0;
+			out[8] = sumColumn(normal, MATCH_FIELDS.dur);
+			return out;
+		}).filter(function (row) { return row[1] > 0; }).sort(function (a, b) { return b[1] - a[1]; });
+	}
+
 	// What the Stats tab gets, for all heroes or one: t holds the sums (games, wins, k, d, a, objective damage, hero damage,
 	// souls, last hits, denies, seconds), acc and hs are [value, percentile] and h lists [hero, games].
 	// (1.65, user 2026-12-09: hero-stats lags the match history (fewer games), so with the history's (deadlock-api's rows
@@ -3072,7 +3099,7 @@ var BPMRecord = (function () {
 	// matches' details
 	share([itemBuilds, cachedBuilds, matchStats, shortBuilds, timeline, awards, awardTodo, awardsKnown, matchAwards]);
 	// heroes, items, stats
-	share([statsByHero, statsPage, deathModel, detailRecords, itemStats, cardsOfItems, compactItem, vsRank, vsRankHeroes,
+	share([statsByHero, scoredHeroes, statsPage, deathModel, detailRecords, itemStats, cardsOfItems, compactItem, vsRank, vsRankHeroes,
 		heroRows, matchRows]);
 	// teammates and game-only scoreboards
 	share([playedWith, mateRows, mateIds, partyOf, mateRanks, mateNames, mateHeroes, sbGames, needTeams, vanCounts,
